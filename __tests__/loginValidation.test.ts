@@ -1,48 +1,29 @@
-import { loginErrorMessage, normalizeServerHost } from '../utils/loginValidation';
+import { buildAccount, loginErrorKey, normalizeServerHost } from '../utils/loginValidation';
 
-describe('loginValidation utilities', () => {
-  describe('normalizeServerHost', () => {
-    it('strips https protocol and trailing slash', () => {
-      expect(normalizeServerHost('https://mail.example.com/')).toBe('mail.example.com');
-    });
+describe('sign-in form', () => {
+  it('normalizes hosts', () => {
+    expect(normalizeServerHost(' https://Mail.Example.com/SOGo/ ')).toBe('mail.example.com');
+  });
 
-    it('strips http protocol and keeps host/path input normalized', () => {
-      expect(normalizeServerHost('http://mail.example.com///')).toBe('mail.example.com');
-    });
-
-    it('trims whitespace', () => {
-      expect(normalizeServerHost('  mail.example.com  ')).toBe('mail.example.com');
+  it('builds an account', () => {
+    expect(buildAccount('1', ' me@example.com ', 'mail.example.com', '993', '465')).toMatchObject({
+      username: 'me@example.com',
+      imapPort: 993,
+      davBaseUrl: 'https://mail.example.com/SOGo/dav/me%40example.com',
     });
   });
 
-  describe('loginErrorMessage', () => {
-    it('returns custom runtime message when IMAP native runtime is unavailable', () => {
-      const err = new Error('IMAP requires a custom Expo dev client or production build.');
-      expect(loginErrorMessage(err)).toBe(err.message);
-    });
+  it('rejects invalid input and STARTTLS ports', () => {
+    expect(buildAccount('1', 'me', 'mail.example.com', '993', '465')).toBe('loginInvalid');
+    expect(buildAccount('1', 'me@example.com', 'user@evil.test', '993', '465')).toBe('loginInvalid');
+    expect(buildAccount('1', 'me@example.com', 'mail.example.com', '0', '465')).toBe('loginInvalid');
+    expect(buildAccount('1', 'me@example.com', 'mail.example.com', '143', '465')).toBe('loginStarttls');
+    expect(buildAccount('1', 'me@example.com', 'mail.example.com', '993', '587')).toBe('loginStarttls');
+  });
 
-    it('maps auth failures to a user-friendly invalid credential message', () => {
-      expect(loginErrorMessage(new Error('Authentication failed for user'))).toBe(
-        'Invalid IMAP credentials. Check email/password and IMAP settings.',
-      );
-      expect(loginErrorMessage(new Error('LOGIN FAILED'))).toBe(
-        'Invalid IMAP credentials. Check email/password and IMAP settings.',
-      );
-      expect(loginErrorMessage(new Error('invalid credentials'))).toBe(
-        'Invalid IMAP credentials. Check email/password and IMAP settings.',
-      );
-    });
-
-    it('maps timeout errors to a network guidance message', () => {
-      expect(loginErrorMessage(new Error('connection timed out'))).toBe(
-        'Connection timeout. Check server hostname, port, and network.',
-      );
-    });
-
-    it('falls back to original message for unknown errors', () => {
-      expect(loginErrorMessage(new Error('unexpected server response'))).toBe(
-        'unexpected server response',
-      );
-    });
+  it('explains failures', () => {
+    expect(loginErrorKey(new Error('Authentication failed'))).toBe('loginMailbox');
+    expect(loginErrorKey(new Error('Connection timed out'))).toBe('loginTimeout');
+    expect(loginErrorKey(new Error('Certificate does not match host x'))).toBe('loginNetwork');
   });
 });

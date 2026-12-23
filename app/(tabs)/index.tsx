@@ -1,285 +1,175 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import {
-  View,
-  FlatList,
-  Text,
-  TouchableOpacity,
-  StyleSheet,
-  useColorScheme,
-  ActivityIndicator,
-  RefreshControl,
-  Modal,
-  ScrollView,
-} from 'react-native';
 import { router } from 'expo-router';
-import { Colors } from '../../constants/Colors';
-import { useEmailStore } from '../../store/emailStore';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet } from 'react-native';
+import { FolderPicker, useFolderName } from '../../components/MailFolders';
+import { MessageRow } from '../../components/MessageRow';
+import { Empty, ErrorBanner, Fab, Icon, IconButton, Screen, SearchBar, Segment } from '../../components/ui';
+import { useThemeColors } from '../../hooks/useThemeColors';
+import { useI18n } from '../../i18n';
 import { useAuthStore } from '../../store/authStore';
-import { ImapService } from '../../services/imap';
-import { EmailListItem } from '../../components/email/EmailListItem';
-import type { Email } from '../../types';
+import { useEmailStore } from '../../store/emailStore';
+import type { Email, MailSearch } from '../../types';
+import { threadMessages } from '../../utils/mail';
+
+type Row = { email: Email; count?: number; nested?: boolean; thread: string };
+type Scope = 'text' | 'from' | 'subject';
+type Filter = 'all' | 'unread' | 'flagged';
 
 export default function MailScreen() {
-  const scheme = useColorScheme();
-  const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const colors = useThemeColors();
+  const { t } = useI18n();
+  const folderName = useFolderName();
+  const account = useAuthStore((s) => s.account);
+  const { folders, emails, selectedFolder, search, isLoading, isLoadingMore, nextBeforeUid, error } = useEmailStore();
+  const { loadFolders, refresh, loadMore, selectFolder, setSearch, setSeed } = useEmailStore.getState();
+  const [picker, setPicker] = useState(false);
+  const [query, setQuery] = useState('');
+  const [scope, setScope] = useState<Scope>('text');
+  const [expanded, setExpanded] = useState<string[]>([]);
 
-  const { account, password } = useAuthStore();
-  const {
-    folders,
-    emails,
-    selectedFolder,
-    isLoading,
-    setFolders,
-    setEmails,
-    setSelectedFolder,
-    setLoading,
-    setError,
-  } = useEmailStore();
-
-  const [refreshing, setRefreshing] = useState(false);
-  const [showFolders, setShowFolders] = useState(false);
-
-  const imap = useMemo(() => account ? new ImapService(account) : null, [account]);
-
-  const loadFolders = useCallback(async () => {
-    if (!imap || !password) return;
-    try {
-      const data = await imap.getFolders(password);
-      setFolders(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load folders');
-    }
-  }, [imap, password, setFolders, setError]);
-
-  const loadEmails = useCallback(async () => {
-    if (!imap || !password) return;
-    setLoading(true);
-    try {
-      const data = await imap.getEmails(selectedFolder, password);
-      setEmails(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load emails');
-    } finally {
-      setLoading(false);
-    }
-  }, [imap, password, selectedFolder, setEmails, setLoading, setError]);
-
+  const accountId = account?.id;
   useEffect(() => {
-    loadFolders();
-  }, [loadFolders]);
+    if (!accountId) return;
+    setQuery('');
+    setExpanded([]);
+    const store = useEmailStore.getState();
+    void store.loadFolders();
+    void store.refresh();
+  }, [accountId]);
 
-  useEffect(() => {
-    loadEmails();
-  }, [loadEmails]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadEmails();
-    setRefreshing(false);
-  }, [loadEmails]);
-
-  const onEmailPress = (email: Email) => {
-    router.push({ pathname: '/email/[id]', params: { id: email.id } });
+  const folder = folders.find((f) => f.path === selectedFolder);
+  const filter: Filter = search.unread ? 'unread' : search.flagged ? 'flagged' : 'all';
+  const searching = !!(search.text || search.from || search.subject);
+  const apply = (text: string, nextScope: Scope, nextFilter: Filter) => {
+    const next: MailSearch = {};
+    if (text.trim()) next[nextScope] = text.trim();
+    if (nextFilter !== 'all') next[nextFilter] = true;
+    void setSearch(next);
   };
 
-  const currentFolder = folders.find((f) => f.path === selectedFolder);
-  const unreadCount = currentFolder?.unreadCount ?? 0;
+  const rows = useMemo(
+    () =>
+      threadMessages(emails).flatMap((thread): Row[] => {
+        const id = thread[thread.length - 1].id;
+        const head: Row = { email: thread[0], thread: id, count: thread.length > 1 ? thread.length : undefined };
+        return expanded.includes(id) ? [head, ...thread.slice(1).map((email) => ({ email, nested: true, thread: id }))] : [head];
+      }),
+    [emails, expanded],
+  );
+
+  // An empty page may only mean that this UID range had no match.
+  const onlyOlder = !isLoading && !isLoadingMore && !error && !emails.length && !!nextBeforeUid;
+  useEffect(() => {
+    if (onlyOlder) void loadMore();
+  }, [onlyOlder, nextBeforeUid, loadMore]);
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
-      {/* Header bar */}
-      <View style={[styles.header, { borderBottomColor: colors.border }]}>
-        <TouchableOpacity
-          style={styles.folderButton}
-          onPress={() => setShowFolders(true)}
-        >
-          <Text style={[styles.folderLabel, { color: colors.text }]}>
-            {currentFolder?.name ?? selectedFolder}
-          </Text>
-          {unreadCount > 0 ? (
-            <View style={[styles.badge, { backgroundColor: colors.primary }]}>
-              <Text style={styles.badgeText}>{unreadCount}</Text>
-            </View>
-          ) : null}
-          <Text style={[styles.chevron, { color: colors.textSecondary }]}>▾</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.composeButton, { backgroundColor: colors.primary }]}
-          onPress={() => router.push('/email/compose')}
-        >
-          <Text style={styles.composeIcon}>✏️</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Email list */}
-      {isLoading && emails.length === 0 ? (
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.primary} />
-        </View>
-      ) : emails.length === 0 ? (
-        <View style={styles.center}>
-          <Text style={[styles.empty, { color: colors.textSecondary }]}>
-            No messages in {currentFolder?.name ?? selectedFolder}
-          </Text>
-        </View>
-      ) : (
-        <FlatList
-          data={emails}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <EmailListItem email={item} onPress={onEmailPress} />
-          )}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={colors.primary}
+    <Screen
+      title={folderName(folder)}
+      subtitle={account?.emailAddress}
+      left={<IconButton icon="menu" label={t('folders')} onPress={() => setPicker(true)} />}
+      toolbar={
+        <>
+          <SearchBar value={query} onChangeText={setQuery} placeholder={t('searchMail')} onSubmit={(text) => apply(text, scope, filter)} />
+          {query || searching ? (
+            <Segment<Scope>
+              options={[
+                { value: 'text', label: t('everywhere') },
+                { value: 'from', label: t('from') },
+                { value: 'subject', label: t('subject') },
+              ]}
+              value={scope}
+              onChange={(value) => {
+                setScope(value);
+                if (query.trim()) apply(query, value, filter);
+              }}
             />
-          }
-        />
-      )}
-
-      {/* Folder picker modal */}
-      <Modal
-        visible={showFolders}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowFolders(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View
-            style={[
-              styles.modalSheet,
-              { backgroundColor: colors.background, borderTopColor: colors.border },
+          ) : null}
+          <Segment<Filter>
+            options={[
+              { value: 'all', label: t('all') },
+              { value: 'unread', label: t('unread') },
+              { value: 'flagged', label: t('flagged') },
             ]}
-          >
-            <View style={[styles.modalHandle, { backgroundColor: colors.border }]} />
-            <Text style={[styles.modalTitle, { color: colors.text }]}>Folders</Text>
-            <ScrollView>
-              {folders.map((folder) => (
-                <TouchableOpacity
-                  key={folder.path}
-                  style={[
-                    styles.folderItem,
-                    {
-                      borderBottomColor: colors.border,
-                      backgroundColor:
-                        folder.path === selectedFolder
-                          ? colors.primaryLight
-                          : 'transparent',
-                    },
-                  ]}
-                  onPress={() => {
-                    setSelectedFolder(folder.path);
-                    setShowFolders(false);
-                  }}
-                >
-                  <Text style={[styles.folderItemText, { color: colors.text }]}>
-                    {folder.name}
-                  </Text>
-                  {folder.unreadCount > 0 ? (
-                    <Text style={[styles.folderUnread, { color: colors.primary }]}>
-                      {folder.unreadCount}
-                    </Text>
-                  ) : null}
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <TouchableOpacity
-              style={[styles.modalClose, { backgroundColor: colors.surface }]}
-              onPress={() => setShowFolders(false)}
-            >
-              <Text style={[styles.modalCloseText, { color: colors.text }]}>
-                Close
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-    </View>
+            value={filter}
+            onChange={(value) => apply(query, scope, value)}
+          />
+        </>
+      }
+    >
+      <ErrorBanner
+        message={error}
+        onRetry={() => {
+          void loadFolders();
+          void refresh();
+        }}
+      />
+      <FlatList
+        data={rows}
+        keyExtractor={(row) => row.email.id}
+        contentContainerStyle={styles.list}
+        renderItem={({ item }) => (
+          <MessageRow
+            email={item.email}
+            outgoing={folder?.role === 'sent' || folder?.role === 'drafts'}
+            count={item.count}
+            nested={item.nested}
+            expanded={expanded.includes(item.thread)}
+            onToggle={() =>
+              setExpanded((ids) => (ids.includes(item.thread) ? ids.filter((id) => id !== item.thread) : [...ids, item.thread]))
+            }
+            onPress={() => router.push({ pathname: '/email/[id]', params: { id: item.email.id } })}
+          />
+        )}
+        refreshControl={
+          <RefreshControl
+            refreshing={isLoading}
+            tintColor={colors.text2}
+            onRefresh={() => {
+              void loadFolders();
+              void refresh();
+            }}
+          />
+        }
+        onEndReached={() => void loadMore()}
+        onEndReachedThreshold={0.5}
+        ListEmptyComponent={isLoading || error || nextBeforeUid ? null : <Empty title={t(searching || filter !== 'all' ? 'emptySearch' : 'emptyFolder')} />}
+        ListFooterComponent={
+          isLoadingMore ? (
+            <ActivityIndicator style={{ padding: 16 }} color={colors.text2} />
+          ) : nextBeforeUid && !isLoading ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={t('more')} onPress={() => void loadMore()} style={styles.more}>
+              <Icon name="chevron-down" color={colors.text2} />
+            </Pressable>
+          ) : null
+        }
+      />
+      <Fab
+        icon="edit-2"
+        label={t('compose')}
+        onPress={() => {
+          setSeed({});
+          router.push('/email/compose');
+        }}
+      />
+      <FolderPicker
+        visible={picker}
+        title={t('folders')}
+        folders={folders}
+        selected={selectedFolder}
+        onClose={() => setPicker(false)}
+        onSelect={(next) => {
+          setPicker(false);
+          setQuery('');
+          setExpanded([]);
+          void selectFolder(next.path);
+        }}
+      />
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  folderButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-  },
-  folderLabel: {
-    fontSize: 18,
-    fontWeight: '700',
-    marginRight: 6,
-  },
-  badge: {
-    borderRadius: 10,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    marginRight: 4,
-  },
-  badgeText: { color: '#fff', fontSize: 11, fontWeight: '700' },
-  chevron: { fontSize: 14 },
-  composeButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  composeIcon: { fontSize: 18 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  empty: { fontSize: 15 },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingBottom: 32,
-    maxHeight: '70%',
-  },
-  modalHandle: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    alignSelf: 'center',
-    marginTop: 10,
-    marginBottom: 12,
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    paddingHorizontal: 20,
-    marginBottom: 8,
-  },
-  folderItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  folderItemText: { fontSize: 16 },
-  folderUnread: { fontSize: 14, fontWeight: '700' },
-  modalClose: {
-    margin: 16,
-    paddingVertical: 13,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  modalCloseText: { fontSize: 16, fontWeight: '600' },
+  list: { paddingTop: 6, paddingBottom: 96 },
+  more: { alignItems: 'center', padding: 14 },
 });

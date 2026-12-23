@@ -4,23 +4,18 @@ export interface MailcowAccount {
   id: string;
   label: string;
   emailAddress: string;
-  /** IMAP hostname, e.g. mail.example.com */
+  /** IMAP hostname, e.g. mail.example.com. Implicit TLS only. */
   imapHost: string;
   imapPort: number;
-  imapTls: boolean;
-  /** SMTP hostname */
+  /** SMTP hostname. Implicit TLS only. */
   smtpHost: string;
   smtpPort: number;
-  smtpTls: boolean;
   /** CalDAV / CardDAV base URL */
   davBaseUrl: string;
   username: string;
-  /** Password is stored in SecureStore, not in-memory beyond login */
-  passwordStored: boolean;
-  useOAuth2: boolean;
 }
 
-export type AuthStatus = 'idle' | 'loading' | 'authenticated' | 'error';
+export type AuthStatus = 'idle' | 'authenticated' | 'signed-out';
 
 // ─── Email ────────────────────────────────────────────────────────────────────
 
@@ -33,70 +28,129 @@ export interface EmailAttachment {
   filename: string;
   contentType: string;
   size: number;
-  content?: string; // base64 for small attachments
+  /** base64 */
+  content?: string;
 }
 
+/** Message summary as shown in lists. */
 export interface Email {
   id: string;
   uid: number;
   folder: string;
+  uidValidity?: string;
   subject: string;
   from: EmailAddress;
   to: EmailAddress[];
   cc?: EmailAddress[];
   bcc?: EmailAddress[];
+  replyTo?: EmailAddress[];
   date: string; // ISO 8601
+  messageId?: string;
+  inReplyTo?: string;
+  references?: string[];
   bodyText?: string;
+  /** Untrusted: only render through utils/html. */
   bodyHtml?: string;
+  rawHeaders?: string;
   isRead: boolean;
   isFlagged: boolean;
   hasAttachments: boolean;
   attachments?: EmailAttachment[];
 }
 
+export type FolderRole = 'inbox' | 'sent' | 'drafts' | 'trash' | 'archive' | 'junk';
+
 export interface EmailFolder {
   name: string;
   path: string;
+  delimiter: string;
+  role?: FolderRole;
   unreadCount: number;
   totalCount: number;
-  children?: EmailFolder[];
+}
+
+export interface MailSearch {
+  text?: string;
+  from?: string;
+  subject?: string;
+  unread?: boolean;
+  flagged?: boolean;
+}
+
+export interface EmailPage {
+  emails: Email[];
+  uidValidity: string;
+  /** Continue below this UID; undefined when the folder is exhausted. */
+  nextBeforeUid?: number;
 }
 
 export interface ComposeEmailPayload {
-  to: string[];
-  cc?: string[];
-  bcc?: string[];
+  to: EmailAddress[];
+  cc?: EmailAddress[];
+  bcc?: EmailAddress[];
   subject: string;
   bodyText: string;
-  bodyHtml?: string;
-  replyToId?: string;
-  forwardId?: string;
+  attachments?: EmailAttachment[];
+  inReplyTo?: string;
+  references?: string[];
+}
+
+// ─── DAV ──────────────────────────────────────────────────────────────────────
+
+export interface DavCollection {
+  url: string;
+  name: string;
+  color?: string;
+  canCreate: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  components: string[];
+}
+
+export interface DavResource {
+  url: string;
+  collectionUrl: string;
+  etag: string;
+  data: string;
 }
 
 // ─── Calendar ─────────────────────────────────────────────────────────────────
 
-export interface CalendarEvent {
+export interface Occurrence {
+  uid: string;
+  /** Empty for a non-recurring event. */
+  recurrenceId: string;
+  title: string;
+  description: string;
+  location: string;
+  startMs: number;
+  endMs: number;
+  allDay: boolean;
+  organizer: string;
+  participation: string;
+  alarms: { id: string; triggerMs: number }[];
+}
+
+export interface CalendarEvent extends Occurrence {
   id: string;
-  calendarId: string;
+  color: string;
+  resource: DavResource;
+}
+
+export type Participation = 'ACCEPTED' | 'TENTATIVE' | 'DECLINED';
+
+export interface EventDraft {
   title: string;
   description?: string;
   location?: string;
-  start: string; // ISO 8601
-  end: string;   // ISO 8601
+  /** ISO 8601 instant, or YYYY-MM-DD for all-day events. */
+  start: string;
+  /** Exclusive for all-day events, as in iCalendar. */
+  end: string;
   allDay: boolean;
-  recurrence?: string; // RRULE string
-  color?: string;
-  url?: string;
-  etag?: string;
-}
-
-export interface Calendar {
-  id: string;
-  name: string;
-  color: string;
-  url: string;
-  visible: boolean;
-  isDefault: boolean;
+  recurrence?: 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
+  alarmMinutes?: number;
+  zone?: string;
 }
 
 // ─── Tasks ────────────────────────────────────────────────────────────────────
@@ -104,65 +158,40 @@ export interface Calendar {
 export type TaskPriority = 'none' | 'low' | 'medium' | 'high';
 export type TaskStatus = 'needs-action' | 'in-process' | 'completed' | 'cancelled';
 
-export interface Task {
-  id: string;
-  calendarId: string;
+export interface TaskFields {
   title: string;
   description?: string;
-  dueDate?: string; // ISO 8601 date
+  dueDate?: string; // YYYY-MM-DD
   priority: TaskPriority;
   status: TaskStatus;
-  completedAt?: string;
-  etag?: string;
 }
 
-export interface TaskList {
+export interface Task extends TaskFields {
   id: string;
-  name: string;
-  color: string;
-  url: string;
+  resource: DavResource;
 }
 
 // ─── Contacts ─────────────────────────────────────────────────────────────────
 
-export interface ContactEmail {
-  type: string; // work, home, other
+export interface ContactFields {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  company: string;
+  title: string;
+  birthday: string;
   address: string;
+  city: string;
+  country: string;
+  website: string;
+  notes: string;
 }
 
-export interface ContactPhone {
-  type: string;
-  number: string;
-}
-
-export interface ContactAddress {
-  type: string;
-  street?: string;
-  city?: string;
-  region?: string;
-  postalCode?: string;
-  country?: string;
-}
-
-export interface Contact {
+export interface Contact extends ContactFields {
   id: string;
-  addressBookId: string;
-  fullName: string;
-  firstName?: string;
-  lastName?: string;
-  emails: ContactEmail[];
-  phones: ContactPhone[];
-  addresses?: ContactAddress[];
-  organization?: string;
-  title?: string;
-  notes?: string;
-  photo?: string; // base64 or URI
-  etag?: string;
-}
-
-export interface AddressBook {
-  id: string;
-  name: string;
-  url: string;
-  isDefault: boolean;
+  displayName: string;
+  emails: string[];
+  phones: string[];
+  resource: DavResource;
 }

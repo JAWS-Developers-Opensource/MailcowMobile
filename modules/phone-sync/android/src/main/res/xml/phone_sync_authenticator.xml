@@ -1,0 +1,5 @@
+<account-authenticator xmlns:android="http://schemas.android.com/apk/res/android"
+  android:accountType="@string/phone_sync_account_type"
+  android:icon="@drawable/phone_sync_icon"
+  android:smallIcon="@drawable/phone_sync_icon"
+  android:label="@string/phone_sync_label"/>
