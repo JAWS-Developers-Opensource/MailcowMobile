@@ -66,7 +66,7 @@
     "@types/react": "~19.2.10",
     "@types/react-test-renderer": "^19.3.1",
     "babel-preset-expo": "~55.0.23",
-    "eslint": "^8.57.0",
+    "eslint": "^10.17.0",
     "eslint-config-expo": "~55.0.0",
     "expo-doctor": "^1.19.10",
     "jaws-helper": "^3.2.3",
