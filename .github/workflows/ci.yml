@@ -1,0 +1,141 @@
+name: CI
+
+# 1. Essential checks start on every pull request (forks included) and every push to main.
+# 2. If they all pass, a pull request waits for a maintainer to approve the full tests.
+# 3. The full tests run. After a merge to main they start without approval.
+# Contributor code only ever gets a read-only token and no secrets.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push supersedes the checks of the same pull request; pushes to main each keep their own run.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Code - Quality - Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Type check
+        if: ${{ !cancelled() }}
+        run: npm run typecheck
+      - name: Tests and coverage thresholds
+        if: ${{ !cancelled() }}
+        run: npm run test:coverage
+
+  repository:
+    name: Code - Security - Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Go verifies module contents against its public checksum database.
+      - name: Scan the whole history for secrets
+        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --redact --no-banner .
+      - name: Workflow syntax
+        if: ${{ !cancelled() }}
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Workflow security
+        if: ${{ !cancelled() }}
+        run: pipx run --spec zizmor==1.33.1 zizmor --offline .github
+
+  dependencies:
+    name: Dependencies - Security - Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: No known critical vulnerability
+        run: npm run audit:deps
+      - name: Registry signatures
+        run: npm ci --ignore-scripts && npm exec --yes --package=npm@11.21.3 -- npm audit signatures
+
+  approval:
+    name: Full Tests - Maintainer - Approval
+    needs: [quality, repository, dependencies]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The required reviewers are configured on this environment in the repository settings.
+    # Without them the full tests start as soon as the essential checks pass.
+    environment: ${{ github.event_name == 'pull_request' && 'full-tests' || '' }}
+    steps:
+      - run: echo "Full tests can start."
+
+  bundle:
+    name: App - Bundle - Android and iOS
+    needs: approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run bundle
+
+  android:
+    name: App - Android - Build
+    needs: approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm ci
+      # One architecture is enough to prove that the native code compiles and links.
+      - name: Compile the app
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=x86_64
+
+  ci-required:
+    name: CI - Required - Check
+    if: ${{ always() }}
+    needs: [quality, repository, dependencies, approval, bundle, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI job to succeed
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$JOB_RESULTS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$JOB_RESULTS"

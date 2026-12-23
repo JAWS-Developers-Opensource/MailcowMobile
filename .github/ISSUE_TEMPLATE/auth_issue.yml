@@ -1,12 +1,12 @@
 name: 🔐 Authentication / Login Issue
-description: Report a problem with IMAP login, OAuth2 / SSO, MFA, or credential storage
+description: Report a problem with IMAP login, accounts, or credential storage
 title: "[Auth]: "
 labels: ["authentication", "bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Use this template for issues related to logging in, OAuth2 setup, MFA/TOTP, or saved credentials.
+        Use this template for issues related to logging in, app passwords, several accounts, or saved credentials.
         **Do not include your actual passwords or tokens in this report.**
 
   - type: dropdown
@@ -15,13 +15,11 @@ body:
       label: Authentication Sub-area
       options:
         - IMAP login (password)
-        - IMAP login (MFA / TOTP)
-        - OAuth2 / SSO setup
-        - OAuth2 token refresh
+        - Adding or switching accounts
+        - Certificate or connection error
         - Auto-login on startup
         - Logout / credential removal
         - Credential storage (SecureStore)
-        - Biometric authentication
     validations:
       required: true
 
@@ -34,7 +32,7 @@ body:
         - Android (tablet)
         - iOS (iPhone)
         - iOS (iPad)
-        - Expo Go (development)
+        - Development build
     validations:
       required: true
 
@@ -50,7 +48,7 @@ body:
   - type: dropdown
     id: mfa_enabled
     attributes:
-      label: Is MFA / TOTP enabled on the account?
+      label: Is MFA / TOTP enabled on the account? (it needs an app password)
       options:
         - "Yes"
         - "No"

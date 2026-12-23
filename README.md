@@ -46,14 +46,13 @@ The app follows the design and behaviour of the desktop [MailcowClient](https://
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) ≥ 20
+- [Node.js](https://nodejs.org/) 22
 - [Expo CLI](https://docs.expo.dev/get-started/installation/)
 - [Android Studio](https://developer.android.com/studio) and/or Xcode (for native simulators)
 - Custom Expo Dev Client or production build (required for native socket modules)
 
 ```bash
-npm install
-npx expo prebuild
+npm ci
 npx expo run:android   # or: npx expo run:ios
 npm run start:dev-client
 ```
@@ -99,20 +98,12 @@ patches/                  ← Native fixes applied by patch-package after npm in
 - Message HTML is rebuilt from an allowlist of formatting tags without attributes, then shown in a WebView with JavaScript and all resource loading disabled.
 - DAV credentials are only sent to the account's own origin, and changes are conditional on the ETag so newer versions are never overwritten.
 
-## Testing
+## Contributing
+
+Contributions are welcome: start with the [contribution guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Report security problems [privately](SECURITY.md). Maintainers find more in [CI and test builds](docs/ci.md) and [repository settings](docs/repository-rules.md).
 
 ```bash
-npm test
+npm run verify   # lint, types and tests
 ```
 
-## Linting
-
-```bash
-npm run lint
-```
-
-## TypeScript check
-
-```bash
-npm run typecheck
-```
+The project has no license yet, so public source code does not mean permission to reuse it.

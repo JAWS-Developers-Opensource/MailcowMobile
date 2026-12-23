@@ -15,17 +15,17 @@ Fixes #
 
 ## Area(s) Affected
 <!-- Check all that apply -->
-- [ ] Authentication (IMAP / OAuth2)
+- [ ] Authentication / accounts
 - [ ] Email — reading (IMAP)
 - [ ] Email — sending (SMTP)
 - [ ] Email — folders / management
 - [ ] Calendar (CalDAV)
 - [ ] Contacts (CardDAV)
 - [ ] Tasks (CalDAV / VTODO)
-- [ ] Settings / Mailcow API
+- [ ] Settings
 - [ ] Navigation / Routing
 - [ ] UI / Styling
-- [ ] Push Notifications
+- [ ] Reminders
 - [ ] Build / CI
 
 ## Changes Made
@@ -43,8 +43,9 @@ Fixes #
 
 ## Checklist
 - [ ] I have tested this change manually against a real Mailcow instance (or have noted why not)
-- [ ] TypeScript compiles without new errors (`npx expo export` or `npx tsc --noEmit`)
-- [ ] ESLint passes (`npm run lint`)
+- [ ] Lint, types and unit tests pass (`npm run verify`)
+- [ ] The app bundles (`npm run bundle`)
+- [ ] New text is translated into English, Italian and German (or N/A)
 - [ ] No passwords, tokens, or sensitive data are committed
 - [ ] I have updated the README / docs if needed
 - [ ] Tested on Android (or noted N/A)
