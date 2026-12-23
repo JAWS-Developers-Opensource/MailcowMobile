@@ -1,256 +1,228 @@
-import React, { useState } from 'react';
-import {
-  View,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  StyleSheet,
-  useColorScheme,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
-  Alert,
-  ActivityIndicator,
-} from 'react-native';
-import { router, useLocalSearchParams, Stack } from 'expo-router';
-import { Colors } from '../../constants/Colors';
-import { useAuthStore } from '../../store/authStore';
-import { SmtpService } from '../../services/smtp';
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
+import { useNavigation, usePreventRemove } from '@react-navigation/native';
+import { router } from 'expo-router';
+import React, { useEffect, useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Button, Icon, IconButton, Screen, Txt } from '../../components/ui';
+import { Fonts } from '../../constants/Colors';
+import { useAction } from '../../hooks/useAction';
+import { useThemeColors } from '../../hooks/useThemeColors';
+import { useI18n } from '../../i18n';
+import { MAX_ATTACHMENT_BYTES, saveDraft, sendEmail } from '../../services/smtp';
+import { SmtpError } from '../../services/SmtpClient';
+import { currentSession } from '../../store/authStore';
+import { mailService, useEmailStore } from '../../store/emailStore';
+import { usePrefsStore } from '../../store/prefsStore';
+import type { ComposeEmailPayload, EmailAddress, EmailAttachment } from '../../types';
+import { humanSize } from '../../utils/mail';
+import { formatAddress, isEmailAddress, parseAddresses } from '../../utils/mime';
+
+const list = (addresses?: EmailAddress[]) => (addresses ?? []).map(formatAddress).join(', ');
 
 export default function ComposeScreen() {
-  const scheme = useColorScheme();
-  const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const colors = useThemeColors();
+  const navigation = useNavigation();
+  const { t, language } = useI18n();
+  const [seed] = useState(() => useEmailStore.getState().seed);
+  // Sending always uses the account the message was started with.
+  const [session] = useState(currentSession);
+  const [initial] = useState(() => {
+    const signature = usePrefsStore.getState().signature.trim();
+    const quoted = seed.bodyText ?? '';
+    return {
+      to: list(seed.to),
+      cc: list(seed.cc),
+      bcc: list(seed.bcc),
+      subject: seed.subject ?? '',
+      body: seed.draft || !signature ? quoted : `\n\n${signature}${quoted}`,
+      attachments: seed.attachments ?? ([] as EmailAttachment[]),
+    };
+  });
+  const [draft, setDraft] = useState(initial);
+  const [copies, setCopies] = useState(!!(initial.cc || initial.bcc));
+  const [done, setDone] = useState(false);
+  const { busy, run } = useAction();
 
-  const { account, password } = useAuthStore();
-  const params = useLocalSearchParams<{
-    replyTo?: string;
-    subject?: string;
-    body?: string;
-    replyToId?: string;
-    forwardId?: string;
-  }>();
+  const change = (changes: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...changes }));
+  const dirty = (Object.keys(initial) as (keyof typeof initial)[]).some((key) => draft[key] !== initial[key]);
 
-  const [to, setTo] = useState(params.replyTo ?? '');
-  const [cc, setCc] = useState('');
-  const [bcc, setBcc] = useState('');
-  const [subject, setSubject] = useState(params.subject ?? '');
-  const [body, setBody] = useState(params.body ?? '');
-  const [showCcBcc, setShowCcBcc] = useState(false);
-  const [isSending, setIsSending] = useState(false);
+  const payload = (): ComposeEmailPayload => ({
+    to: parseAddresses(draft.to),
+    cc: parseAddresses(draft.cc),
+    bcc: parseAddresses(draft.bcc),
+    subject: draft.subject.trim(),
+    bodyText: draft.body,
+    attachments: draft.attachments,
+    inReplyTo: seed.inReplyTo,
+    references: seed.references,
+  });
 
-  const smtp = account ? new SmtpService(account) : null;
+  const refreshIfShowing = (role: 'drafts' | 'sent') => {
+    const store = useEmailStore.getState();
+    if (!session.isCurrent()) return;
+    void store.loadFolders();
+    if (store.folders.find((f) => f.path === store.selectedFolder)?.role === role) void store.refresh();
+  };
 
-  async function handleSend() {
-    const toAddresses = to.split(',').map((s) => s.trim()).filter(Boolean);
+  usePreventRemove((dirty || busy) && !done, ({ data }) => {
+    if (busy) return;
+    const leave = () => navigation.dispatch(data.action);
+    Alert.alert(t('leaveDraft'), undefined, [
+      { text: t('cancel'), style: 'cancel' },
+      { text: t('discard'), style: 'destructive', onPress: leave },
+      {
+        text: t('saveDraft'),
+        onPress: () =>
+          void run(async () => {
+            await saveDraft(session.account, session.password, payload(), seed.draft);
+            refreshIfShowing('drafts');
+          }).then((saved) => saved && leave()),
+      },
+    ]);
+  });
 
-    if (toAddresses.length === 0) {
-      Alert.alert('Missing Recipient', 'Please enter at least one recipient in the To field.');
-      return;
-    }
-    if (!subject.trim()) {
-      Alert.alert('Missing Subject', 'Are you sure you want to send without a subject?', [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Send Anyway', onPress: () => doSend(toAddresses) },
+  // Declared after usePreventRemove, so leaving is already allowed when this runs.
+  useEffect(() => {
+    if (done) router.back();
+  }, [done]);
+
+  const attach = () =>
+    run(async () => {
+      const result = await DocumentPicker.getDocumentAsync({ multiple: true });
+      if (result.canceled) return;
+      const total = [...draft.attachments, ...result.assets].reduce((sum, a) => sum + (a.size ?? 0), 0);
+      if (total > MAX_ATTACHMENT_BYTES) throw new Error(t('attachmentLimit'));
+      const added = await Promise.all(
+        result.assets.map(async (asset) => {
+          const content = await new File(asset.uri).base64();
+          return {
+            filename: asset.name,
+            contentType: asset.mimeType ?? 'application/octet-stream',
+            size: Math.floor((content.replace(/=+$/, '').length * 3) / 4),
+            content,
+          };
+        }),
+      );
+      const attachments = [...draft.attachments, ...added];
+      // Some providers do not report a size beforehand.
+      if (attachments.reduce((sum, a) => sum + a.size, 0) > MAX_ATTACHMENT_BYTES) throw new Error(t('attachmentLimit'));
+      change({ attachments });
+    });
+
+  const send = (message: ComposeEmailPayload) =>
+    run(async () => {
+      let sentCopy: boolean;
+      try {
+        ({ sentCopy } = await sendEmail(session.account, session.password, message));
+      } catch (error) {
+        const unknown = error instanceof SmtpError && error.delivery === 'unknown';
+        Alert.alert(
+          t(unknown ? 'sendUnknown' : 'sendFailed'),
+          unknown ? t('sendUnknownText') : error instanceof Error ? error.message : String(error),
+        );
+        return;
+      }
+      // The message is out: failures below must not suggest sending it again.
+      if (session.isCurrent()) {
+        const service = mailService();
+        if (seed.draft) {
+          await useEmailStore.getState().remove(seed.draft, true).catch(() => undefined);
+        }
+        if (seed.answered) await service.setFlag(seed.answered, 'answered', true).catch(() => undefined);
+      }
+      refreshIfShowing('sent');
+      setDone(true);
+      if (!sentCopy) Alert.alert(t('sentNoCopy'));
+    });
+
+  const submit = () => {
+    const message = payload();
+    const recipients = [...message.to, ...(message.cc ?? []), ...(message.bcc ?? [])];
+    const invalid = recipients.find((r) => !isEmailAddress(r.address));
+    if (!recipients.length) Alert.alert(t('noRecipient'));
+    else if (invalid) Alert.alert(`${t('invalidRecipient')} ${invalid.address}`);
+    else if (!message.subject) {
+      Alert.alert(t('noSubjectTitle'), undefined, [
+        { text: t('cancel'), style: 'cancel' },
+        { text: t('send'), onPress: () => void send(message) },
       ]);
-      return;
-    }
+    } else void send(message);
+  };
 
-    doSend(toAddresses);
-  }
-
-  async function doSend(toAddresses: string[]) {
-    if (!smtp || !password) {
-      Alert.alert('Error', 'Not logged in.');
-      return;
-    }
-    setIsSending(true);
-    try {
-      await smtp.sendEmail({
-        to: toAddresses,
-        cc: cc ? cc.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
-        bcc: bcc ? bcc.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
-        subject: subject.trim(),
-        bodyText: body,
-        replyToId: params.replyToId,
-        forwardId: params.forwardId,
-      }, password);
-      router.dismiss();
-    } catch (err) {
-      Alert.alert('Send Failed', err instanceof Error ? err.message : 'Could not send email.');
-    } finally {
-      setIsSending(false);
-    }
-  }
+  const line = (label: string, key: 'to' | 'cc' | 'bcc' | 'subject') => (
+    <View style={[styles.line, { borderBottomColor: colors.line }]}>
+      <Txt size={14} color={colors.text2} style={{ minWidth: 56 }}>
+        {label}
+      </Txt>
+      <TextInput
+        accessibilityLabel={label}
+        value={draft[key]}
+        onChangeText={(value) => change({ [key]: value })}
+        editable={!busy}
+        style={[styles.input, { color: colors.text }]}
+        {...(key === 'subject' ? {} : { keyboardType: 'email-address' as const, autoCapitalize: 'none' as const, autoCorrect: false })}
+      />
+      {key === 'to' && !copies ? <IconButton icon="chevron-down" size={18} label={`${t('cc')} / ${t('bcc')}`} onPress={() => setCopies(true)} /> : null}
+    </View>
+  );
 
   return (
-    <>
-      <Stack.Screen
-        options={{
-          title: 'New Message',
-          headerLeft: () => (
-            <TouchableOpacity
-              onPress={() => router.dismiss()}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <Text style={{ color: colors.primary, fontSize: 16 }}>Discard</Text>
-            </TouchableOpacity>
-          ),
-          headerRight: () => (
-            <TouchableOpacity
-              onPress={handleSend}
-              disabled={isSending}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              {isSending ? (
-                <ActivityIndicator color={colors.primary} />
-              ) : (
-                <Text style={{ color: colors.primary, fontSize: 16, fontWeight: '700' }}>
-                  Send
-                </Text>
-              )}
-            </TouchableOpacity>
-          ),
-        }}
-      />
-
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={90}
-      >
-        <ScrollView
-          style={[styles.container, { backgroundColor: colors.background }]}
-          keyboardShouldPersistTaps="handled"
-        >
-          {/* From (read-only) */}
-          <FieldRow label="From" colors={colors} last={false}>
-            <Text style={[styles.fromValue, { color: colors.textSecondary }]}>
-              {account?.emailAddress ?? ''}
-            </Text>
-          </FieldRow>
-
-          {/* To */}
-          <FieldRow label="To" colors={colors} last={false}>
-            <TextInput
-              style={[styles.fieldInput, { color: colors.text }]}
-              value={to}
-              onChangeText={setTo}
-              placeholder="recipient@example.com"
-              placeholderTextColor={colors.textSecondary}
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoCorrect={false}
-              multiline
-            />
-            <TouchableOpacity onPress={() => setShowCcBcc((v) => !v)}>
-              <Text style={[styles.ccToggle, { color: colors.primary }]}>
-                {showCcBcc ? '−' : 'Cc/Bcc'}
-              </Text>
-            </TouchableOpacity>
-          </FieldRow>
-
-          {showCcBcc ? (
-            <>
-              <FieldRow label="Cc" colors={colors} last={false}>
-                <TextInput
-                  style={[styles.fieldInput, { color: colors.text }]}
-                  value={cc}
-                  onChangeText={setCc}
-                  placeholder="cc@example.com"
-                  placeholderTextColor={colors.textSecondary}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  multiline
-                />
-              </FieldRow>
-              <FieldRow label="Bcc" colors={colors} last={false}>
-                <TextInput
-                  style={[styles.fieldInput, { color: colors.text }]}
-                  value={bcc}
-                  onChangeText={setBcc}
-                  placeholder="bcc@example.com"
-                  placeholderTextColor={colors.textSecondary}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  multiline
-                />
-              </FieldRow>
-            </>
-          ) : null}
-
-          {/* Subject */}
-          <FieldRow label="Subject" colors={colors} last>
-            <TextInput
-              style={[styles.fieldInput, { color: colors.text }]}
-              value={subject}
-              onChangeText={setSubject}
-              placeholder="Subject"
-              placeholderTextColor={colors.textSecondary}
-            />
-          </FieldRow>
-
-          {/* Body */}
+    <Screen
+      title={t('compose')}
+      subtitle={session.account.emailAddress}
+      left={<IconButton icon="x" label={t('close')} onPress={() => router.back()} disabled={busy} />}
+      actions={
+        <>
+          <IconButton icon="paperclip" label={t('attach')} disabled={busy} onPress={() => void attach()} />
+          <Button title={t('send')} busy={busy} onPress={submit} style={{ minHeight: 42 }} />
+        </>
+      }
+    >
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1 }}>
+          {line(t('to'), 'to')}
+          {copies ? line(t('cc'), 'cc') : null}
+          {copies ? line(t('bcc'), 'bcc') : null}
+          {line(t('subject'), 'subject')}
+          {draft.attachments.map((attachment, i) => (
+            <View key={i} style={[styles.attachment, { backgroundColor: colors.surface2 }]}>
+              <Icon name="paperclip" size={16} color={colors.text2} />
+              <Txt size={14} weight="medium" numberOfLines={1} style={{ flex: 1 }}>
+                {attachment.filename}
+              </Txt>
+              <Txt size={12} color={colors.text2}>
+                {humanSize(attachment.size, language)}
+              </Txt>
+              <IconButton
+                icon="x"
+                size={16}
+                label={`${t('delete')}: ${attachment.filename}`}
+                disabled={busy}
+                onPress={() => change({ attachments: draft.attachments.filter((a) => a !== attachment) })}
+              />
+            </View>
+          ))}
           <TextInput
-            style={[styles.body, { color: colors.text }]}
-            value={body}
-            onChangeText={setBody}
-            placeholder="Write your message…"
-            placeholderTextColor={colors.textSecondary}
+            accessibilityLabel={t('writeMessage')}
+            placeholder={t('writeMessage')}
+            placeholderTextColor={colors.lineStrong}
+            value={draft.body}
+            onChangeText={(body) => change({ body })}
+            editable={!busy}
             multiline
-            textAlignVertical="top"
+            scrollEnabled={false}
+            style={[styles.body, { color: colors.text }]}
           />
         </ScrollView>
       </KeyboardAvoidingView>
-    </>
-  );
-}
-
-function FieldRow({
-  label,
-  colors,
-  last,
-  children,
-}: {
-  label: string;
-  colors: (typeof Colors)['light'];
-  last: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <View
-      style={[
-        styles.fieldRow,
-        { borderBottomColor: colors.border },
-        !last && { borderBottomWidth: StyleSheet.hairlineWidth },
-      ]}
-    >
-      <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>{label}</Text>
-      <View style={styles.fieldContent}>{children}</View>
-    </View>
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  fieldRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    minHeight: 48,
-  },
-  fieldLabel: { width: 52, fontSize: 14, fontWeight: '600', flexShrink: 0 },
-  fieldContent: { flex: 1, flexDirection: 'row', alignItems: 'center' },
-  fieldInput: { flex: 1, fontSize: 15, padding: 0 },
-  fromValue: { flex: 1, fontSize: 15 },
-  ccToggle: { fontSize: 14, fontWeight: '500', paddingLeft: 8 },
-  body: {
-    flex: 1,
-    fontSize: 15,
-    padding: 16,
-    minHeight: 300,
-    lineHeight: 22,
-  },
+  line: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 16, minHeight: 50, borderBottomWidth: 1 },
+  input: { flex: 1, minHeight: 48, padding: 0, fontSize: 16, fontFamily: Fonts.regular },
+  attachment: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 12, marginTop: 8, paddingLeft: 12, borderRadius: 9 },
+  body: { flex: 1, minHeight: 260, padding: 16, fontSize: 16, lineHeight: 24, fontFamily: Fonts.regular, textAlignVertical: 'top' },
 });

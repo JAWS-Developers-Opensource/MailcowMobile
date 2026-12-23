@@ -1,7 +1,7 @@
 {
   "name": "mailcow-mobile",
   "slug": "mailcow-mobile",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "orientation": "portrait",
   "icon": "./assets/logo.png",
   "scheme": "mailcowmobile",
@@ -13,7 +13,7 @@
   "android": {
     "adaptiveIcon": {
       "foregroundImage": "./assets/logo.png",
-      "backgroundColor": "#0D1B2A"
+      "backgroundColor": "#FFC629"
     },
     "package": "com.jawsdevelopers.mailcowmobile"
   },
@@ -25,7 +25,7 @@
       "expo-notifications",
       {
         "icon": "./assets/logo.png",
-        "color": "#2563EB"
+        "color": "#17634A"
       }
     ]
   ],

@@ -1,34 +1,60 @@
+/**
+ * Design tokens shared with MailcowClient (src/ui/App.css).
+ * Ink rail, paper sheets, and the yolk yellow of the logo's envelope as the only accent.
+ */
 export const Colors = {
   light: {
-    text: '#11181C',
-    textSecondary: '#687076',
-    background: '#FFFFFF',
-    surface: '#F5F7FA',
-    border: '#E5E7EB',
-    primary: '#2563EB',
-    primaryLight: '#DBEAFE',
-    danger: '#DC2626',
-    success: '#16A34A',
-    warning: '#D97706',
-    icon: '#687076',
-    tabIconDefault: '#687076',
-    tabIconSelected: '#2563EB',
-    unread: '#1D4ED8',
+    canvas: '#e8ebe6',
+    surface: '#ffffff',
+    surface2: '#f5f7f3',
+    surface3: '#eaeee7',
+    text: '#171b18',
+    text2: '#525b54',
+    line: '#dce1d9',
+    lineStrong: '#858f87',
+    accent: '#ffc629',
+    onAccent: '#1a1503',
+    wash: '#fff1c7',
+    link: '#17634a',
+    danger: '#ad2620',
+    dangerWash: '#fdebe8',
+    ok: '#17634a',
+    scrim: 'rgba(15,20,15,0.5)',
+    segment: '#ffffff',
+    rail: '#151a17',
+    railText: '#a9b3ab',
   },
   dark: {
-    text: '#ECEDEE',
-    textSecondary: '#9BA1A6',
-    background: '#0D1B2A',
-    surface: '#1A2B3C',
-    border: '#2D3748',
-    primary: '#3B82F6',
-    primaryLight: '#1E3A5F',
-    danger: '#EF4444',
-    success: '#22C55E',
-    warning: '#F59E0B',
-    icon: '#9BA1A6',
-    tabIconDefault: '#9BA1A6',
-    tabIconSelected: '#3B82F6',
-    unread: '#60A5FA',
+    canvas: '#0e110f',
+    surface: '#181c19',
+    surface2: '#1e2320',
+    surface3: '#2a302c',
+    text: '#edf1ec',
+    text2: '#a5afa7',
+    line: '#2b322d',
+    lineStrong: '#6d776f',
+    accent: '#ffcb3d',
+    onAccent: '#1a1503',
+    wash: '#3a3217',
+    link: '#ffd15c',
+    danger: '#ff9d94',
+    dangerWash: '#3d211f',
+    ok: '#7fd3ae',
+    scrim: 'rgba(0,0,0,0.65)',
+    segment: '#465049',
+    rail: '#0e110f',
+    railText: '#a9b3ab',
   },
 };
+
+export type Theme = (typeof Colors)['light'];
+
+export const Radius = { sheet: 14, control: 9, dialog: 18, row: 11 };
+
+/** One font file per weight: Android does not synthesise weights for custom fonts. */
+export const Fonts = {
+  regular: 'InstrumentSans_400Regular',
+  medium: 'InstrumentSans_500Medium',
+  semibold: 'InstrumentSans_600SemiBold',
+  bold: 'InstrumentSans_700Bold',
+} as const;

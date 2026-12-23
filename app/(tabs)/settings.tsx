@@ -1,242 +1,155 @@
-import React, { useState } from 'react';
-import {
-  View,
-  Text,
-  ScrollView,
-  TouchableOpacity,
-  StyleSheet,
-  useColorScheme,
-  Switch,
-  Alert,
-} from 'react-native';
+import Constants from 'expo-constants';
 import { router } from 'expo-router';
-import { Colors } from '../../constants/Colors';
+import React, { useState, type ReactNode } from 'react';
+import { Alert, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { Avatar, Button, Choices, Field, Icon, MenuItem, Screen, Segment, Txt } from '../../components/ui';
+import { useAction } from '../../hooks/useAction';
+import { useThemeColors } from '../../hooks/useThemeColors';
+import { useI18n } from '../../i18n';
+import { cancelReminders, requestReminderPermission } from '../../services/reminders';
 import { useAuthStore } from '../../store/authStore';
-import { deletePassword, deleteAccount, clearActiveAccountId } from '../../utils/secureStorage';
+import { usePrefsStore, type LanguagePreference, type ThemePreference } from '../../store/prefsStore';
 
 export default function SettingsScreen() {
-  const scheme = useColorScheme();
-  const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const colors = useThemeColors();
+  const { t } = useI18n();
+  const { account, accounts, switchAccount, signOut } = useAuthStore();
+  const { theme, language, signature, calendarReminders, leadMinutes, update } = usePrefsStore();
+  const [draft, setDraft] = useState(signature);
+  const { busy, run } = useAction();
 
-  const { account, logout } = useAuthStore();
-
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
-  const [autoRefresh, setAutoRefresh] = useState(true);
-  const [htmlEmail, setHtmlEmail] = useState(false);
-
-  function handleLogout() {
-    Alert.alert(
-      'Sign Out',
-      'Are you sure you want to sign out?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Sign Out',
-          style: 'destructive',
-          onPress: async () => {
-            // Clear persisted credentials from SecureStore
-            if (account) {
-              await deletePassword(account.id);
-              await deleteAccount(account.id);
-              await clearActiveAccountId();
-            }
-            logout();
-            router.replace('/(auth)/login');
-          },
-        },
-      ],
-    );
-  }
+  const toggleReminders = (enabled: boolean) =>
+    run(async () => {
+      if (enabled && !(await requestReminderPermission())) throw new Error(t('permissionDenied'));
+      if (!enabled) await cancelReminders();
+      // The root layout plans the reminders whenever this preference is on.
+      update({ calendarReminders: enabled });
+    });
 
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: colors.background }]}
-      contentContainerStyle={styles.content}
-    >
-      {/* Account section */}
-      <SectionHeader title="Account" colors={colors} />
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <Row label="Email" value={account?.emailAddress ?? '—'} colors={colors} />
-        <Row label="Server" value={account?.imapHost ?? '—'} colors={colors} />
-        <Row label="IMAP Port" value={String(account?.imapPort ?? '—')} colors={colors} />
-        <Row label="SMTP Port" value={String(account?.smtpPort ?? '—')} colors={colors} last />
-      </View>
+    <Screen title={t('settings')}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <Section title={t('accounts')}>
+          {accounts.map((entry) => {
+            const active = entry.account.id === account?.id;
+            return (
+              <View key={entry.account.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Avatar name={entry.account.emailAddress} />
+                <View style={{ flex: 1 }}>
+                  <MenuItem
+                    label={entry.account.emailAddress}
+                    selected={active}
+                    onPress={() => !active && void run(() => switchAccount(entry.account.id))}
+                  />
+                </View>
+                {active ? <Icon name="check" color={colors.ok} /> : null}
+              </View>
+            );
+          })}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+            <Button title={t('addAccount')} kind="secondary" icon="plus" onPress={() => router.push('/add-account')} />
+            <Button
+              title={t('signOut')}
+              kind="danger"
+              icon="log-out"
+              disabled={busy}
+              onPress={() =>
+                Alert.alert(t('signOut'), `${account?.emailAddress}\n\n${t('signOutText')}`, [
+                  { text: t('cancel'), style: 'cancel' },
+                  { text: t('signOut'), style: 'destructive', onPress: () => void run(signOut) },
+                ])
+              }
+            />
+          </View>
+        </Section>
 
-      {/* Email section */}
-      <SectionHeader title="Email" colors={colors} />
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <ToggleRow
-          label="HTML Email Rendering"
-          description="Render HTML emails in a WebView"
-          value={htmlEmail}
-          onValueChange={setHtmlEmail}
-          colors={colors}
-        />
-        <ToggleRow
-          label="Auto-refresh"
-          description="Automatically check for new emails"
-          value={autoRefresh}
-          onValueChange={setAutoRefresh}
-          colors={colors}
-          last
-        />
-      </View>
+        <Section title={t('appearance')}>
+          <Segment<ThemePreference>
+            options={(['system', 'light', 'dark'] as const).map((value) => ({ value, label: t(value) }))}
+            value={theme}
+            onChange={(value) => update({ theme: value })}
+          />
+          <Choices<LanguagePreference>
+            label={t('language')}
+            options={[
+              { value: 'system', label: t('system') },
+              { value: 'en', label: 'English' },
+              { value: 'it', label: 'Italiano' },
+              { value: 'de', label: 'Deutsch' },
+            ]}
+            value={language}
+            onChange={(value) => update({ language: value })}
+          />
+        </Section>
 
-      {/* Notifications */}
-      <SectionHeader title="Notifications" colors={colors} />
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <ToggleRow
-          label="Push Notifications"
-          description="Receive alerts for new emails"
-          value={notificationsEnabled}
-          onValueChange={setNotificationsEnabled}
-          colors={colors}
-          last
-        />
-      </View>
+        <Section title={t('mail')}>
+          <Field
+            label={t('signature')}
+            value={draft}
+            onChangeText={(value) => {
+              setDraft(value);
+              update({ signature: value });
+            }}
+            multiline
+          />
+          <Txt size={13} color={colors.text2}>
+            {t('signatureHelp')}
+          </Txt>
+        </Section>
 
-      {/* About */}
-      <SectionHeader title="About" colors={colors} />
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <Row label="Version" value="0.0.1" colors={colors} />
-        <Row label="Built with" value="Expo + React Native" colors={colors} last />
-      </View>
+        <Section title={t('notifications')}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <View style={{ flex: 1 }}>
+              <Txt weight="medium">{t('calendarReminders')}</Txt>
+              <Txt size={13} color={colors.text2}>
+                {t('calendarRemindersHelp')}
+              </Txt>
+            </View>
+            <Switch
+              accessibilityLabel={t('calendarReminders')}
+              value={calendarReminders}
+              disabled={busy}
+              onValueChange={(value) => void toggleReminders(value)}
+              trackColor={{ false: colors.line, true: colors.accent }}
+              thumbColor="#ffffff"
+            />
+          </View>
+          {calendarReminders ? (
+            <Choices
+              label={t('leadTime')}
+              options={[5, 15, 30, 60].map((value) => ({ value, label: value === 60 ? t('hour') : `${value} ${t('minutes')}` }))}
+              value={leadMinutes}
+              onChange={(value) => update({ leadMinutes: value })}
+            />
+          ) : null}
+        </Section>
 
-      <Text style={[styles.disclaimer, { color: colors.textSecondary }]}>
-        MailcowMobile is an unofficial open-source client for Mailcow servers.{'\n'}
-        JAWS Developers is neither affiliated nor partnered with Mailcow.
-      </Text>
-
-      {/* Sign out */}
-      <TouchableOpacity
-        style={[styles.logoutButton, { backgroundColor: colors.danger }]}
-        onPress={handleLogout}
-      >
-        <Text style={styles.logoutText}>Sign Out</Text>
-      </TouchableOpacity>
-    </ScrollView>
+        <Section title={t('about')}>
+          <Txt color={colors.text2}>
+            Mailcow Mobile · {t('version')} {Constants.expoConfig?.version ?? '—'}
+          </Txt>
+          <Txt size={13} color={colors.text2}>
+            {t('disclaimer')}
+          </Txt>
+        </Section>
+      </ScrollView>
+    </Screen>
   );
 }
 
-function SectionHeader({
-  title,
-  colors,
-}: {
-  title: string;
-  colors: (typeof Colors)['light'];
-}) {
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  const colors = useThemeColors();
   return (
-    <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
-      {title.toUpperCase()}
-    </Text>
-  );
-}
-
-function Row({
-  label,
-  value,
-  colors,
-  last,
-}: {
-  label: string;
-  value: string;
-  colors: (typeof Colors)['light'];
-  last?: boolean;
-}) {
-  return (
-    <View
-      style={[
-        styles.row,
-        !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-      ]}
-    >
-      <Text style={[styles.rowLabel, { color: colors.text }]}>{label}</Text>
-      <Text style={[styles.rowValue, { color: colors.textSecondary }]} numberOfLines={1}>
-        {value}
-      </Text>
-    </View>
-  );
-}
-
-function ToggleRow({
-  label,
-  description,
-  value,
-  onValueChange,
-  colors,
-  last,
-}: {
-  label: string;
-  description?: string;
-  value: boolean;
-  onValueChange: (v: boolean) => void;
-  colors: (typeof Colors)['light'];
-  last?: boolean;
-}) {
-  return (
-    <View
-      style={[
-        styles.row,
-        !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-      ]}
-    >
-      <View style={{ flex: 1, marginRight: 12 }}>
-        <Text style={[styles.rowLabel, { color: colors.text }]}>{label}</Text>
-        {description ? (
-          <Text style={[styles.rowDescription, { color: colors.textSecondary }]}>
-            {description}
-          </Text>
-        ) : null}
-      </View>
-      <Switch
-        value={value}
-        onValueChange={onValueChange}
-        trackColor={{ false: colors.border, true: colors.primary }}
-        thumbColor="#fff"
-      />
+    <View style={[styles.section, { borderBottomColor: colors.line }]}>
+      <Txt weight="semibold" size={17} accessibilityRole="header">
+        {title}
+      </Txt>
+      {children}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  content: { padding: 16, paddingBottom: 40 },
-  sectionHeader: {
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.8,
-    marginTop: 24,
-    marginBottom: 8,
-    marginLeft: 4,
-  },
-  card: {
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-  },
-  rowLabel: { fontSize: 15 },
-  rowValue: { fontSize: 14, maxWidth: '55%' },
-  rowDescription: { fontSize: 12, marginTop: 2 },
-  disclaimer: {
-    fontSize: 12,
-    textAlign: 'center',
-    marginTop: 28,
-    marginBottom: 16,
-    lineHeight: 18,
-  },
-  logoutButton: {
-    paddingVertical: 15,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginTop: 4,
-    marginBottom: 20,
-  },
-  logoutText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  content: { paddingHorizontal: 16, paddingBottom: 32, width: '100%', maxWidth: 640, alignSelf: 'center' },
+  section: { gap: 12, paddingVertical: 18, borderBottomWidth: StyleSheet.hairlineWidth },
 });

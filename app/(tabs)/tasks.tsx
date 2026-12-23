@@ -1,288 +1,184 @@
-import React, { useEffect, useCallback, useState, useMemo } from 'react';
-import {
-  View,
-  Text,
-  FlatList,
-  TouchableOpacity,
-  StyleSheet,
-  useColorScheme,
-  ActivityIndicator,
-  Modal,
-  TextInput,
-  Alert,
-} from 'react-native';
-import { Colors } from '../../constants/Colors';
-import { useTasksStore } from '../../store/tasksStore';
+import React, { useEffect, useState } from 'react';
+import { Alert, FlatList, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
+import { DateField } from '../../components/DateField';
+import { FormFooter } from '../../components/FormFooter';
+import { Button, Choices, Dialog, Empty, ErrorBanner, Fab, Field, Icon, Screen, Segment, Txt } from '../../components/ui';
+import { Radius } from '../../constants/Colors';
+import { useAction } from '../../hooks/useAction';
+import { useThemeColors } from '../../hooks/useThemeColors';
+import { useI18n } from '../../i18n';
 import { useAuthStore } from '../../store/authStore';
-import { CalDavService } from '../../services/caldav';
-import { TaskListItem } from '../../components/tasks/TaskListItem';
-import type { Task, TaskPriority } from '../../types';
+import { useTasksStore } from '../../store/tasksStore';
+import type { Task, TaskFields, TaskPriority } from '../../types';
+import { dayKey, fromDayKey } from '../../utils/dates';
+
+type Filter = 'active' | 'all' | 'completed';
+const closed = (task: Task) => task.status === 'completed' || task.status === 'cancelled';
+const fieldsOf = ({ title, description, dueDate, priority, status }: Task): TaskFields => ({ title, description, dueDate, priority, status });
 
 export default function TasksScreen() {
-  const scheme = useColorScheme();
-  const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const colors = useThemeColors();
+  const { t, language } = useI18n();
+  const accountId = useAuthStore((s) => s.account?.id);
+  const { items, collections, isLoading, error } = useTasksStore();
+  const { refresh, update } = useTasksStore.getState();
+  const { busy, run } = useAction();
+  const [filter, setFilter] = useState<Filter>('active');
+  const [form, setForm] = useState<{ task?: Task } | null>(null);
 
-  const { account, password } = useAuthStore();
-  const {
-    tasks,
-    isLoading,
-    setTaskLists,
-    setTasks,
-    addTask,
-    updateTask,
-    setLoading,
-    setError,
-  } = useTasksStore();
+  useEffect(() => {
+    if (accountId) void refresh();
+  }, [accountId, refresh]);
 
-  const caldav = useMemo(() => account ? new CalDavService(account) : null, [account]);
-
-  const [showNewTask, setShowNewTask] = useState(false);
-  const [newTitle, setNewTitle] = useState('');
-  const [newDueDate, setNewDueDate] = useState('');
-  const [newPriority, setNewPriority] = useState<TaskPriority>('none');
-  const [filter, setFilter] = useState<'all' | 'active' | 'completed'>('active');
-
-  const loadData = useCallback(async () => {
-    if (!caldav || !password) return;
-    setLoading(true);
-    try {
-      const lists = await caldav.getTaskLists(password);
-      setTaskLists(lists);
-      const taskData = await caldav.getTasks(lists[0]?.url ?? '', password);
-      setTasks(taskData);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load tasks');
-    } finally {
-      setLoading(false);
-    }
-  }, [caldav, password, setTaskLists, setTasks, setLoading, setError]);
-
-  useEffect(() => { loadData(); }, [loadData]);
-
-  const handleToggle = async (task: Task) => {
-    const updated: Task = {
-      ...task,
-      status: task.status === 'completed' ? 'needs-action' : 'completed',
-      completedAt: task.status === 'completed' ? undefined : new Date().toISOString(),
-    };
-    updateTask(updated);
-    if (caldav && password) {
-      caldav.updateTask('', updated, password).catch(() => {});
-    }
-  };
-
-  const handlePress = (task: Task) => {
-    // TODO: navigate to task detail / edit screen
-  };
-
-  async function handleCreateTask() {
-    if (!caldav || !password || !newTitle.trim()) {
-      Alert.alert('Error', 'Please enter a task title.');
-      return;
-    }
-    try {
-      const task = await caldav.createTask('', {
-        calendarId: 'tasks-default',
-        title: newTitle,
-        dueDate: newDueDate || undefined,
-        priority: newPriority,
-        status: 'needs-action',
-      }, password);
-      addTask(task);
-      setShowNewTask(false);
-      setNewTitle('');
-      setNewDueDate('');
-      setNewPriority('none');
-    } catch {
-      Alert.alert('Error', 'Failed to create task.');
-    }
-  }
-
-  const filteredTasks = tasks.filter((t) => {
-    if (filter === 'active') return t.status !== 'completed';
-    if (filter === 'completed') return t.status === 'completed';
-    return true;
-  });
-
-  const priorities: TaskPriority[] = ['none', 'low', 'medium', 'high'];
+  const today = dayKey(new Date());
+  const shown = items.filter((task) => filter === 'all' || closed(task) === (filter === 'completed'));
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
-      {/* Filter tabs */}
-      <View style={[styles.filterRow, { borderBottomColor: colors.border }]}>
-        {(['active', 'all', 'completed'] as const).map((f) => (
-          <TouchableOpacity
-            key={f}
-            style={[
-              styles.filterTab,
-              filter === f && { borderBottomColor: colors.primary, borderBottomWidth: 2 },
-            ]}
-            onPress={() => setFilter(f)}
-          >
-            <Text
-              style={[
-                styles.filterTabText,
-                { color: filter === f ? colors.primary : colors.textSecondary },
-              ]}
-            >
-              {f.charAt(0).toUpperCase() + f.slice(1)}
-            </Text>
-          </TouchableOpacity>
-        ))}
-        <View style={{ flex: 1 }} />
-        <TouchableOpacity
-          style={[styles.addBtn, { backgroundColor: colors.primary }]}
-          onPress={() => setShowNewTask(true)}
-        >
-          <Text style={styles.addBtnText}>+ Task</Text>
-        </TouchableOpacity>
-      </View>
+    <Screen
+      title={t('tasks')}
+      toolbar={
+        <Segment<Filter>
+          options={[
+            { value: 'active', label: t('active') },
+            { value: 'all', label: t('all') },
+            { value: 'completed', label: t('completed') },
+          ]}
+          value={filter}
+          onChange={setFilter}
+        />
+      }
+    >
+      <ErrorBanner message={error} onRetry={() => void refresh()} />
+      <FlatList
+        data={shown}
+        keyExtractor={(task) => task.resource.url + task.id}
+        contentContainerStyle={{ paddingTop: 6, paddingBottom: 96 }}
+        refreshControl={<RefreshControl refreshing={isLoading} onRefresh={() => void refresh()} tintColor={colors.text2} />}
+        ListEmptyComponent={isLoading || error ? null : <Empty title={t('noTasks')} />}
+        renderItem={({ item: task }) => {
+          const done = task.status === 'completed';
+          const editable = collections.find((c) => c.url === task.resource.collectionUrl)?.canEdit;
+          return (
+            <View style={styles.row}>
+              <Pressable
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: done, disabled: busy || !editable }}
+                accessibilityLabel={task.title}
+                disabled={busy || !editable}
+                onPress={() => void run(() => update(task, { ...fieldsOf(task), status: done ? 'needs-action' : 'completed' }))}
+                style={styles.check}
+              >
+                <View style={[styles.box, { borderColor: done ? colors.accent : colors.lineStrong }, done && { backgroundColor: colors.accent }]}>
+                  {done ? <Icon name="check" size={15} color={colors.onAccent} /> : null}
+                </View>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setForm({ task })}
+                style={({ pressed }) => [styles.task, pressed && { backgroundColor: colors.wash }]}
+              >
+                <Txt
+                  weight="medium"
+                  numberOfLines={2}
+                  color={closed(task) ? colors.text2 : colors.text}
+                  style={closed(task) && { textDecorationLine: 'line-through' }}
+                >
+                  {task.title || '—'}
+                </Txt>
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  {task.dueDate ? (
+                    <Txt size={13} color={!closed(task) && task.dueDate < today ? colors.danger : colors.text2}>
+                      {new Intl.DateTimeFormat(language, { dateStyle: 'medium' }).format(fromDayKey(task.dueDate))}
+                    </Txt>
+                  ) : null}
+                  {task.priority !== 'none' ? (
+                    <Txt size={13} weight="semibold" color={task.priority === 'high' ? colors.danger : colors.text2}>
+                      {t(task.priority)}
+                    </Txt>
+                  ) : null}
+                </View>
+              </Pressable>
+            </View>
+          );
+        }}
+      />
+      <Fab icon="plus" label={t('newTask')} onPress={() => setForm({})} />
+      {form ? <TaskForm task={form.task} onClose={() => setForm(null)} /> : null}
+    </Screen>
+  );
+}
 
-      {isLoading && tasks.length === 0 ? (
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.primary} />
-        </View>
-      ) : filteredTasks.length === 0 ? (
-        <View style={styles.center}>
-          <Text style={[styles.empty, { color: colors.textSecondary }]}>
-            {filter === 'active' ? 'No active tasks 🎉' : 'No tasks'}
-          </Text>
+function TaskForm({ task, onClose }: { task?: Task; onClose: () => void }) {
+  const colors = useThemeColors();
+  const { t } = useI18n();
+  const { busy, run } = useAction();
+  const { collections, create, update, remove } = useTasksStore.getState();
+  const writable = collections.filter((c) => c.canCreate);
+  const own = collections.find((c) => c.url === task?.resource.collectionUrl);
+  const [fields, setFields] = useState<TaskFields>(() => (task ? fieldsOf(task) : { title: '', priority: 'none', status: 'needs-action' }));
+  const [listUrl, setListUrl] = useState(writable[0]?.url ?? '');
+  const [error, setError] = useState('');
+  const change = (changes: Partial<TaskFields>) => setFields((f) => ({ ...f, ...changes }));
+  const finish = (action: () => Promise<void>) => void run(action).then((ok) => ok && onClose());
+
+  const submit = () => {
+    const list = writable.find((c) => c.url === listUrl);
+    if (!fields.title.trim()) setError(t('titleRequired'));
+    else if (task) finish(() => update(task, fields));
+    else if (!list) setError(t('noCollection'));
+    else finish(() => create(list, fields));
+  };
+
+  return (
+    <Dialog
+      visible
+      title={t(task ? 'editTask' : 'newTask')}
+      onClose={() => !busy && onClose()}
+      footer={
+        task && !own?.canEdit ? null : (
+          <FormFooter
+            busy={busy}
+            onSave={submit}
+            onDelete={
+              task && own?.canDelete
+                ? () =>
+                    Alert.alert(t('deleteQuestion'), task.title, [
+                      { text: t('cancel'), style: 'cancel' },
+                      { text: t('delete'), style: 'destructive', onPress: () => finish(() => remove(task)) },
+                    ])
+                : undefined
+            }
+          />
+        )
+      }
+    >
+      <Field label={t('title')} value={fields.title} onChangeText={(title) => change({ title })} />
+      <Field label={t('description')} value={fields.description ?? ''} onChangeText={(description) => change({ description })} multiline />
+      {fields.dueDate ? (
+        <View>
+          <DateField label={t('dueDate')} value={fromDayKey(fields.dueDate)} onChange={(date) => change({ dueDate: dayKey(date) })} />
+          <Button title={t('noDate')} kind="secondary" icon="x" onPress={() => change({ dueDate: undefined })} />
         </View>
       ) : (
-        <FlatList
-          data={filteredTasks}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <TaskListItem
-              task={item}
-              onToggle={handleToggle}
-              onPress={handlePress}
-            />
-          )}
-        />
+        <Button title={t('dueDate')} kind="secondary" icon="calendar" onPress={() => change({ dueDate: dayKey(new Date()) })} />
       )}
-
-      {/* New Task Modal */}
-      <Modal
-        visible={showNewTask}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowNewTask(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalSheet, { backgroundColor: colors.background, borderTopColor: colors.border }]}>
-            <View style={[styles.modalHandle, { backgroundColor: colors.border }]} />
-            <Text style={[styles.modalTitle, { color: colors.text }]}>New Task</Text>
-
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Title *</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: colors.surface, borderColor: colors.border, color: colors.text }]}
-              value={newTitle}
-              onChangeText={setNewTitle}
-              placeholder="Task title"
-              placeholderTextColor={colors.textSecondary}
-            />
-
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Due Date (YYYY-MM-DD)</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: colors.surface, borderColor: colors.border, color: colors.text }]}
-              value={newDueDate}
-              onChangeText={setNewDueDate}
-              placeholder="2025-12-31"
-              placeholderTextColor={colors.textSecondary}
-            />
-
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Priority</Text>
-            <View style={styles.priorityRow}>
-              {priorities.map((p) => (
-                <TouchableOpacity
-                  key={p}
-                  style={[
-                    styles.priorityChip,
-                    {
-                      backgroundColor: newPriority === p ? colors.primary : colors.surface,
-                      borderColor: colors.border,
-                    },
-                  ]}
-                  onPress={() => setNewPriority(p)}
-                >
-                  <Text style={{ color: newPriority === p ? '#fff' : colors.text, fontSize: 13 }}>
-                    {p === 'none' ? 'None' : p.charAt(0).toUpperCase() + p.slice(1)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: colors.surface }]}
-                onPress={() => setShowNewTask(false)}
-              >
-                <Text style={[styles.modalBtnText, { color: colors.text }]}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
-                onPress={handleCreateTask}
-              >
-                <Text style={[styles.modalBtnText, { color: '#fff' }]}>Create</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-    </View>
+      <Choices<TaskPriority>
+        label={t('priority')}
+        options={(['none', 'low', 'medium', 'high'] as const).map((value) => ({ value, label: t(value) }))}
+        value={fields.priority}
+        onChange={(priority) => change({ priority })}
+      />
+      {!task && writable.length > 1 ? (
+        <Choices label={t('list')} options={writable.map((c) => ({ value: c.url, label: c.name }))} value={listUrl} onChange={setListUrl} />
+      ) : null}
+      {error ? <Txt color={colors.danger}>{error}</Txt> : null}
+    </Dialog>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  filterRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  filterTab: {
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-    marginRight: 4,
-  },
-  filterTabText: { fontSize: 14, fontWeight: '600' },
-  addBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    marginVertical: 6,
-  },
-  addBtnText: { color: '#fff', fontSize: 14, fontWeight: '600' },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  empty: { fontSize: 15 },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' },
-  modalSheet: {
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    padding: 20,
-    paddingBottom: 36,
-  },
-  modalHandle: { width: 36, height: 4, borderRadius: 2, alignSelf: 'center', marginBottom: 16 },
-  modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 12 },
-  fieldLabel: { fontSize: 13, fontWeight: '600', marginBottom: 6, marginTop: 10 },
-  input: {
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 15,
-  },
-  priorityRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 4 },
-  priorityChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 20,
-    borderWidth: 1,
-  },
-  modalActions: { flexDirection: 'row', gap: 10, marginTop: 20 },
-  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 10, alignItems: 'center' },
-  modalBtnText: { fontSize: 15, fontWeight: '600' },
+  row: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 6 },
+  check: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  box: { width: 24, height: 24, borderRadius: 8, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  task: { flex: 1, minHeight: 56, justifyContent: 'center', borderRadius: Radius.row, paddingHorizontal: 8, paddingVertical: 8 },
 });

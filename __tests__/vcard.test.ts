@@ -1,71 +1,35 @@
-import { parseVCard, parseVCards, generateVCard } from '../utils/vcard';
+import type { ContactFields } from '../types';
+import { parseVCard, saveVCard } from '../utils/vcard';
 
-describe('vcard utils', () => {
-  const sampleVCard = `BEGIN:VCARD
-VERSION:3.0
-UID:alice-uid-001@example.com
-FN:Alice Example
-N:Example;Alice;;;
-EMAIL;TYPE=WORK:alice@example.com
-EMAIL;TYPE=HOME:alice.home@gmail.com
-TEL;TYPE=WORK:+1 555 0100
-TEL;TYPE=MOBILE:+1 555 0101
-ORG:ACME Corp
-TITLE:Senior Engineer
-END:VCARD`;
+const raw =
+  'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:id-1\r\nN:Family;Given;Middle;Dr.;III\r\nFN:Dr. Given Family\r\nORG:Lab;Department\r\n' +
+  'item1.EMAIL;TYPE=HOME:one@example.test\r\nEMAIL;TYPE=WORK:two@example.test\r\nADR;TYPE=HOME:PO;Building;Street;City;State;ZIP;Country\r\n' +
+  'NOTE:Line\\none with\\, punctuation\r\nX-UNKNOWN:保\r\n 存\r\nEND:VCARD';
 
-  it('parses a vCard', () => {
-    const card = parseVCard(sampleVCard);
-    expect(card.fn).toBe('Alice Example');
-    expect(card.uid).toBe('alice-uid-001@example.com');
-    expect(card.n?.given).toBe('Alice');
-    expect(card.n?.family).toBe('Example');
-    expect(card.emails).toHaveLength(2);
-    expect(card.emails[0].value).toBe('alice@example.com');
-    expect(card.emails[0].type).toBe('work');
-    expect(card.phones).toHaveLength(2);
-    expect(card.org).toBe('ACME Corp');
-    expect(card.title).toBe('Senior Engineer');
+describe('contacts', () => {
+  it('preserves everything the form does not show', () => {
+    const before = parseVCard(raw);
+    expect(before.notes).toBe('Line\none with, punctuation');
+    expect(before.emails).toEqual(['one@example.test', 'two@example.test']);
+    const data = saveVCard({ ...before, email: 'updated@example.test', city: 'New; City', company: 'New Lab' }, '', raw);
+    expect(data).toContain('FN:Dr. Given Family');
+    expect(data).toContain('EMAIL;TYPE=WORK:two@example.test');
+    expect(data).toContain('X-UNKNOWN:保存');
+    expect(data).toContain('ORG:New Lab;Department');
+    expect(parseVCard(data)).toMatchObject({ uid: 'id-1', email: 'updated@example.test', city: 'New; City', country: 'Country' });
   });
 
-  it('parses multiple vCards', () => {
-    const multi = sampleVCard + '\r\n' + sampleVCard.replace('alice-uid-001', 'alice-uid-002');
-    const cards = parseVCards(multi);
-    expect(cards).toHaveLength(2);
-    expect(cards[0].uid).toBe('alice-uid-001@example.com');
-    expect(cards[1].uid).toBe('alice-uid-002@example.com');
-  });
-
-  it('generates a vCard 3.0 string', () => {
-    const vcard = generateVCard({
-      uid: 'bob-uid-001@example.com',
-      fn: 'Bob Builder',
-      n: { family: 'Builder', given: 'Bob' },
-      emails: [{ type: 'work', value: 'bob@builder.com' }],
-      phones: [{ type: 'mobile', value: '+1 555 0200' }],
-      org: 'Build Co',
+  it('creates contacts and validates them', () => {
+    const empty: ContactFields = {
+      firstName: '', lastName: '', email: '', phone: '', company: '', title: '',
+      birthday: '', address: '', city: '', country: '', website: '', notes: '',
+    };
+    expect(parseVCard(saveVCard({ ...empty, firstName: 'Zoë', birthday: '2000-12-10' }, 'n'))).toMatchObject({
+      uid: 'n',
+      displayName: 'Zoë',
+      birthday: '2000-12-10',
     });
-    expect(vcard).toContain('BEGIN:VCARD');
-    expect(vcard).toContain('VERSION:3.0');
-    expect(vcard).toContain('FN:Bob Builder');
-    expect(vcard).toContain('UID:bob-uid-001@example.com');
-    expect(vcard).toContain('EMAIL;TYPE=WORK:bob@builder.com');
-    expect(vcard).toContain('ORG:Build Co');
-    expect(vcard).toContain('END:VCARD');
-  });
-
-  it('round-trips a vCard', () => {
-    const uid = 'rt-vcard-001@test';
-    const generated = generateVCard({
-      uid,
-      fn: 'Round Trip',
-      n: { family: 'Trip', given: 'Round' },
-      emails: [{ type: 'work', value: 'rt@example.com' }],
-      phones: [],
-    });
-    const parsed = parseVCard(generated);
-    expect(parsed.uid).toBe(uid);
-    expect(parsed.fn).toBe('Round Trip');
-    expect(parsed.emails[0].value).toBe('rt@example.com');
+    expect(() => saveVCard(empty, 'n')).toThrow();
+    expect(() => saveVCard({ ...empty, firstName: 'a', birthday: '10.12.2000' }, 'n')).toThrow(/birthday/);
   });
 });

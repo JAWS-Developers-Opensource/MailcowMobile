@@ -20,18 +20,27 @@ Interested in testing the app? **[Click here to join the alpha program](https://
 
 ## Features
 
-| Feature | Status |
-|---------|--------|
-| Email — read (IMAP) | 🟢 Needs security check |
-| Email — send (SMTP) | 🟢 Needs security check |
-| Folders, reply, forward, delete, drafts | 🟢 Needs security check |
-| Calendar (CalDAV) | 🟢 Needs security check |
-| Tasks (CalDAV / VTODO) | 🟢 Needs security check |
-| Contacts (CardDAV) | 🟢 Needs security check |
-| Login / credential storage | 🟢 Needs security check |
-| Settings | 🟡 UI complete |
+The app follows the design and behaviour of the desktop [MailcowClient](https://github.com/JAWS-Developers-Opensource/MailcowClient). Everything talks directly to the user's Mailcow server; there is no backend proxy.
 
-> 🟢 = Feature is connected directly to the user's Mailcow server (no backend proxy).
+| Area | What works |
+|------|------------|
+| Mail (IMAP) | Folders with unread counts, conversations, server-side search and filters, paging, flags, move, Trash, permanent deletion with confirmation, attachments, message headers |
+| Sending (SMTP) | Reply, reply all, forward, Cc/Bcc, attachments (25 MB), signature, drafts and Sent copy on the server |
+| Calendar (CalDAV) | Several calendars, recurring events (one occurrence or the whole series), alarms, invitation replies, local reminders |
+| Tasks (CalDAV / VTODO) | Create, edit, complete, delete, due date and priority |
+| Contacts (CardDAV) | Search, create, edit, delete |
+| App | Several accounts, light and dark theme, English, Italian and German |
+
+> The code still needs a security review and testing on real devices before end users should rely on it.
+
+![Light theme](docs/screenshots/light.png)
+![Dark theme](docs/screenshots/dark.png)
+
+### Known limits
+
+- Mail needs implicit TLS: IMAP on 993 and SMTP on 465, Mailcow's defaults. STARTTLS (143, 587) is refused because `react-native-tcp-socket` cannot upgrade a live connection reliably.
+- For the same reason Sieve filters and vacation replies, which the desktop client manages over port 4190, are not available.
+- There is no OAuth sign-in and no notification for new mail. Calendar reminders are planned for the next two weeks whenever the app is opened.
 
 ## Quick start (development)
 
@@ -72,30 +81,23 @@ See [Expo Application Services](https://expo.dev/eas) for full documentation.
 ## Project structure
 
 ```
-app/
-  (auth)/login.tsx        ← Login screen
-  (tabs)/
-    index.tsx             ← Email inbox
-    calendar.tsx          ← Calendar view
-    tasks.tsx             ← Tasks view
-    contacts.tsx          ← Contacts view
-    settings.tsx          ← Settings
-  email/
-    [id].tsx              ← Email detail + reply/forward/delete
-    compose.tsx           ← Compose new email
-components/               ← Reusable UI components
-services/                 ← IMAP / SMTP / CalDAV / CardDAV service layer
-store/                    ← Zustand state management
-types/                    ← TypeScript type definitions
-constants/Colors.ts       ← Light/dark theme colours
+app/                      ← Screens (Expo Router)
+components/ui.tsx         ← Shared building blocks of the design system
+components/               ← Forms and rows
+constants/                ← Design tokens, taken from the desktop client
+i18n/                     ← English, Italian and German strings
+services/                 ← TLS stream, IMAP, SMTP, DAV and reminders
+store/                    ← Zustand state
+utils/                    ← MIME, HTML, iCalendar and vCard handling
+patches/                  ← Native fixes applied by patch-package after npm install
 ```
 
-## Architecture notes
+## Security notes
 
-- **Expo Router** (file-based routing, similar to Next.js but for React Native)
-- **Zustand** for lightweight state management
-- **Service layer** (`services/`) performs direct IMAP / SMTP / CalDAV / CardDAV operations against the user's Mailcow server.
-- **No hard-coded credentials** — passwords are stored via `expo-secure-store`
+- Passwords are kept in the OS keystore through `expo-secure-store` and never logged.
+- `patches/react-native-tcp-socket+*.patch` makes Android check that the server certificate matches the host name; the library only checks the certificate chain.
+- Message HTML is rebuilt from an allowlist of formatting tags without attributes, then shown in a WebView with JavaScript and all resource loading disabled.
+- DAV credentials are only sent to the account's own origin, and changes are conditional on the ETag so newer versions are never overwritten.
 
 ## Testing
 

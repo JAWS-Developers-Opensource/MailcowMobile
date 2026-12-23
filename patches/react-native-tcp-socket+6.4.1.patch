@@ -1,0 +1,30 @@
+diff --git a/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java b/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java
+index e0f719f..18c5905 100644
+--- a/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java
++++ b/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java
+@@ -16,6 +16,8 @@ import java.util.Arrays;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ 
++import javax.net.ssl.HttpsURLConnection;
++import javax.net.ssl.SSLPeerUnverifiedException;
+ import javax.net.ssl.SSLSocket;
+ import javax.net.ssl.SSLSocketFactory;
+ 
+@@ -67,7 +69,15 @@ class TcpSocketClient extends TcpSocket {
+         socket.bind(new InetSocketAddress(localInetAddress, localPort));
+         final int connectTimeout = options.hasKey("connectTimeout") ? options.getInt("connectTimeout") : 0; 
+         socket.connect(new InetSocketAddress(remoteInetAddress, port), connectTimeout);
+-        if (socket instanceof SSLSocket) ((SSLSocket) socket).startHandshake();
++        if (socket instanceof SSLSocket) {
++            ((SSLSocket) socket).startHandshake();
++            // SSLSocket validates the chain but never checks that the certificate belongs to the host.
++            final boolean verify = !tlsOptions.hasKey("rejectUnauthorized") || tlsOptions.getBoolean("rejectUnauthorized");
++            if (verify && !HttpsURLConnection.getDefaultHostnameVerifier().verify(address, ((SSLSocket) socket).getSession())) {
++                socket.close();
++                throw new SSLPeerUnverifiedException("Certificate does not match host " + address);
++            }
++        }
+         startListening();
+     }
+ 

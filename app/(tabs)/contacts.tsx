@@ -1,360 +1,226 @@
-import React, { useEffect, useCallback, useState, useMemo } from 'react';
-import {
-  View,
-  Text,
-  FlatList,
-  TextInput,
-  TouchableOpacity,
-  StyleSheet,
-  useColorScheme,
-  ActivityIndicator,
-  Modal,
-  ScrollView,
-  Alert,
-} from 'react-native';
-import { Colors } from '../../constants/Colors';
-import { useContactsStore } from '../../store/contactsStore';
+import { router } from 'expo-router';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Alert, Linking, Pressable, RefreshControl, SectionList, StyleSheet, View } from 'react-native';
+import { FormFooter } from '../../components/FormFooter';
+import { Avatar, Button, Choices, Dialog, Empty, ErrorBanner, Fab, Field, MenuItem, Screen, SearchBar, Txt } from '../../components/ui';
+import { Radius } from '../../constants/Colors';
+import { useAction } from '../../hooks/useAction';
+import { useThemeColors } from '../../hooks/useThemeColors';
+import { useI18n, type Key } from '../../i18n';
 import { useAuthStore } from '../../store/authStore';
-import { CardDavService } from '../../services/carddav';
-import { ContactListItem } from '../../components/contacts/ContactListItem';
-import type { Contact } from '../../types';
+import { contactName, useContactsStore } from '../../store/contactsStore';
+import { useEmailStore } from '../../store/emailStore';
+import type { Contact, ContactFields } from '../../types';
+
+const FIELDS: [keyof ContactFields, Key, 'default' | 'email-address' | 'phone-pad' | 'url'][] = [
+  ['firstName', 'firstName', 'default'],
+  ['lastName', 'lastName', 'default'],
+  ['email', 'email', 'email-address'],
+  ['phone', 'phone', 'phone-pad'],
+  ['company', 'company', 'default'],
+  ['title', 'jobTitle', 'default'],
+  ['address', 'address', 'default'],
+  ['city', 'city', 'default'],
+  ['country', 'country', 'default'],
+  ['birthday', 'birthday', 'default'],
+  ['website', 'website', 'url'],
+  ['notes', 'notes', 'default'],
+];
 
 export default function ContactsScreen() {
-  const scheme = useColorScheme();
-  const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const colors = useThemeColors();
+  const { t } = useI18n();
+  const accountId = useAuthStore((s) => s.account?.id);
+  const { items, isLoading, error } = useContactsStore();
+  const { refresh } = useContactsStore.getState();
+  const [query, setQuery] = useState('');
+  const [details, setDetails] = useState<Contact | null>(null);
+  const [form, setForm] = useState<{ contact?: Contact } | null>(null);
 
-  const { account, password } = useAuthStore();
-  const {
-    contacts,
-    searchQuery,
-    isLoading,
-    setAddressBooks,
-    setContacts,
-    addContact,
-    setSearchQuery,
-    setLoading,
-    setError,
-  } = useContactsStore();
+  useEffect(() => {
+    if (accountId) void refresh();
+  }, [accountId, refresh]);
 
-  const carddav = useMemo(() => account ? new CardDavService(account) : null, [account]);
-
-  const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
-  const [showNewContact, setShowNewContact] = useState(false);
-  const [newFirstName, setNewFirstName] = useState('');
-  const [newLastName, setNewLastName] = useState('');
-  const [newEmail, setNewEmail] = useState('');
-  const [newPhone, setNewPhone] = useState('');
-  const [newOrg, setNewOrg] = useState('');
-
-  const loadData = useCallback(async () => {
-    if (!carddav || !password) return;
-    setLoading(true);
-    try {
-      const books = await carddav.getAddressBooks(password);
-      setAddressBooks(books);
-      const contactData = await carddav.getContacts(books[0]?.url ?? '', password);
-      setContacts(contactData);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load contacts');
-    } finally {
-      setLoading(false);
+  const sections = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const groups = new Map<string, Contact[]>();
+    for (const contact of items) {
+      const text = [contactName(contact), contact.company, ...contact.emails, ...contact.phones].join('\n').toLowerCase();
+      if (needle && !text.includes(needle)) continue;
+      const first = contactName(contact).normalize('NFD').charAt(0).toUpperCase();
+      const letter = /\p{L}/u.test(first) ? first : '#';
+      groups.set(letter, [...(groups.get(letter) ?? []), contact]);
     }
-  }, [carddav, password, setAddressBooks, setContacts, setLoading, setError]);
-
-  useEffect(() => { loadData(); }, [loadData]);
-
-  const filtered = contacts.filter((c) => {
-    if (!searchQuery) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      c.fullName.toLowerCase().includes(q) ||
-      c.emails.some((e) => e.address.toLowerCase().includes(q)) ||
-      (c.organization ?? '').toLowerCase().includes(q)
-    );
-  });
-
-  // Sort alphabetically
-  const sorted = [...filtered].sort((a, b) =>
-    a.fullName.localeCompare(b.fullName),
-  );
-
-  async function handleCreateContact() {
-    if (!carddav || !password || (!newFirstName.trim() && !newLastName.trim())) {
-      Alert.alert('Error', 'Please enter at least a first or last name.');
-      return;
-    }
-    try {
-      const fullName = [newFirstName, newLastName].filter(Boolean).join(' ');
-      const contact = await carddav.createContact('', {
-        addressBookId: 'ab-default',
-        fullName,
-        firstName: newFirstName || undefined,
-        lastName: newLastName || undefined,
-        emails: newEmail ? [{ type: 'work', address: newEmail }] : [],
-        phones: newPhone ? [{ type: 'work', number: newPhone }] : [],
-        organization: newOrg || undefined,
-      }, password);
-      addContact(contact);
-      setShowNewContact(false);
-      setNewFirstName('');
-      setNewLastName('');
-      setNewEmail('');
-      setNewPhone('');
-      setNewOrg('');
-    } catch {
-      Alert.alert('Error', 'Failed to create contact.');
-    }
-  }
+    return [...groups].map(([title, data]) => ({ title, data }));
+  }, [items, query]);
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
-      {/* Search bar */}
-      <View style={[styles.searchRow, { borderBottomColor: colors.border }]}>
-        <View style={[styles.searchBox, { backgroundColor: colors.surface }]}>
-          <Text style={[styles.searchIcon, { color: colors.textSecondary }]}>🔍</Text>
-          <TextInput
-            style={[styles.searchInput, { color: colors.text }]}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder="Search contacts…"
-            placeholderTextColor={colors.textSecondary}
-            returnKeyType="search"
-          />
-          {searchQuery ? (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Text style={[styles.clearIcon, { color: colors.textSecondary }]}>✕</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
-        <TouchableOpacity
-          style={[styles.addBtn, { backgroundColor: colors.primary }]}
-          onPress={() => setShowNewContact(true)}
-        >
-          <Text style={styles.addBtnText}>+</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Contact list */}
-      {isLoading && contacts.length === 0 ? (
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.primary} />
-        </View>
-      ) : sorted.length === 0 ? (
-        <View style={styles.center}>
-          <Text style={[styles.empty, { color: colors.textSecondary }]}>
-            {searchQuery ? 'No contacts found' : 'No contacts yet'}
-          </Text>
-        </View>
-      ) : (
-        <FlatList
-          data={sorted}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <ContactListItem
-              contact={item}
-              onPress={(c) => setSelectedContact(c)}
-            />
-          )}
+    <Screen title={t('contacts')} toolbar={<SearchBar value={query} onChangeText={setQuery} placeholder={t('searchContacts')} />}>
+      <ErrorBanner message={error} onRetry={() => void refresh()} />
+      <SectionList
+        sections={sections}
+        keyExtractor={(contact) => contact.id}
+        stickySectionHeadersEnabled={false}
+        contentContainerStyle={{ paddingBottom: 96 }}
+        refreshControl={<RefreshControl refreshing={isLoading} onRefresh={() => void refresh()} tintColor={colors.text2} />}
+        ListEmptyComponent={isLoading || error ? null : <Empty title={t('noContacts')} />}
+        renderSectionHeader={({ section }) => (
+          <Txt size={13} weight="semibold" color={colors.text2} style={styles.letter}>
+            {section.title}
+          </Txt>
+        )}
+        renderItem={({ item }) => (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setDetails(item)}
+            style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.wash }]}
+          >
+            <Avatar name={contactName(item)} />
+            <View style={{ flex: 1 }}>
+              <Txt weight="semibold" numberOfLines={1}>
+                {contactName(item)}
+              </Txt>
+              <Txt size={13} color={colors.text2} numberOfLines={1}>
+                {item.email || item.phone || item.company}
+              </Txt>
+            </View>
+          </Pressable>
+        )}
+      />
+      <Fab icon="user-plus" label={t('newContact')} onPress={() => setForm({})} />
+      {details ? (
+        <ContactDetails
+          contact={details}
+          onClose={() => setDetails(null)}
+          onEdit={() => {
+            setForm({ contact: details });
+            setDetails(null);
+          }}
         />
-      )}
-
-      {/* Contact Detail Modal */}
-      {selectedContact ? (
-        <Modal
-          visible={!!selectedContact}
-          transparent
-          animationType="slide"
-          onRequestClose={() => setSelectedContact(null)}
-        >
-          <View style={styles.modalOverlay}>
-            <View style={[styles.modalSheet, { backgroundColor: colors.background, borderTopColor: colors.border }]}>
-              <View style={[styles.modalHandle, { backgroundColor: colors.border }]} />
-
-              <ScrollView>
-                <Text style={[styles.contactName, { color: colors.text }]}>
-                  {selectedContact.fullName}
-                </Text>
-                {selectedContact.organization ? (
-                  <Text style={[styles.contactOrg, { color: colors.textSecondary }]}>
-                    {selectedContact.organization}
-                  </Text>
-                ) : null}
-
-                {selectedContact.emails.length > 0 ? (
-                  <Section title="Email" colors={colors}>
-                    {selectedContact.emails.map((e, i) => (
-                      <Text key={i} style={[styles.contactDetail, { color: colors.text }]}>
-                        {e.address}
-                        <Text style={{ color: colors.textSecondary }}> ({e.type})</Text>
-                      </Text>
-                    ))}
-                  </Section>
-                ) : null}
-
-                {selectedContact.phones.length > 0 ? (
-                  <Section title="Phone" colors={colors}>
-                    {selectedContact.phones.map((p, i) => (
-                      <Text key={i} style={[styles.contactDetail, { color: colors.text }]}>
-                        {p.number}
-                        <Text style={{ color: colors.textSecondary }}> ({p.type})</Text>
-                      </Text>
-                    ))}
-                  </Section>
-                ) : null}
-
-                {selectedContact.notes ? (
-                  <Section title="Notes" colors={colors}>
-                    <Text style={[styles.contactDetail, { color: colors.text }]}>
-                      {selectedContact.notes}
-                    </Text>
-                  </Section>
-                ) : null}
-              </ScrollView>
-
-              <TouchableOpacity
-                style={[styles.closeBtn, { backgroundColor: colors.surface }]}
-                onPress={() => setSelectedContact(null)}
-              >
-                <Text style={[styles.closeBtnText, { color: colors.text }]}>Close</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </Modal>
       ) : null}
-
-      {/* New Contact Modal */}
-      <Modal
-        visible={showNewContact}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowNewContact(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalSheet, { backgroundColor: colors.background, borderTopColor: colors.border }]}>
-            <View style={[styles.modalHandle, { backgroundColor: colors.border }]} />
-            <Text style={[styles.modalTitle, { color: colors.text }]}>New Contact</Text>
-
-            <ScrollView>
-              {[
-                { label: 'First Name', value: newFirstName, setter: setNewFirstName, placeholder: 'Alice' },
-                { label: 'Last Name', value: newLastName, setter: setNewLastName, placeholder: 'Example' },
-                { label: 'Email', value: newEmail, setter: setNewEmail, placeholder: 'alice@example.com' },
-                { label: 'Phone', value: newPhone, setter: setNewPhone, placeholder: '+1 555 0100' },
-                { label: 'Organization', value: newOrg, setter: setNewOrg, placeholder: 'ACME Corp' },
-              ].map(({ label, value, setter, placeholder }) => (
-                <View key={label}>
-                  <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>{label}</Text>
-                  <TextInput
-                    style={[styles.input, { backgroundColor: colors.surface, borderColor: colors.border, color: colors.text }]}
-                    value={value}
-                    onChangeText={setter}
-                    placeholder={placeholder}
-                    placeholderTextColor={colors.textSecondary}
-                    autoCapitalize={label === 'Email' ? 'none' : 'words'}
-                  />
-                </View>
-              ))}
-            </ScrollView>
-
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: colors.surface }]}
-                onPress={() => setShowNewContact(false)}
-              >
-                <Text style={[styles.modalBtnText, { color: colors.text }]}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
-                onPress={handleCreateContact}
-              >
-                <Text style={[styles.modalBtnText, { color: '#fff' }]}>Save</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-    </View>
+      {form ? <ContactForm contact={form.contact} onClose={() => setForm(null)} /> : null}
+    </Screen>
   );
 }
 
-function Section({
-  title,
-  colors,
-  children,
-}: {
-  title: string;
-  colors: (typeof Colors)['light'];
-  children: React.ReactNode;
-}) {
+function ContactDetails({ contact, onClose, onEdit }: { contact: Contact; onClose: () => void; onEdit: () => void }) {
+  const colors = useThemeColors();
+  const { t } = useI18n();
+  const book = useContactsStore((s) => s.collections).find((c) => c.url === contact.resource.collectionUrl);
+  const name = contactName(contact);
+  const rest = FIELDS.filter(([key]) => !['firstName', 'lastName', 'email', 'phone', 'company', 'title'].includes(key) && contact[key]);
   return (
-    <View style={sectionStyles.container}>
-      <Text style={[sectionStyles.title, { color: colors.textSecondary }]}>{title}</Text>
-      {children}
-    </View>
+    <Dialog
+      visible
+      title={name}
+      onClose={onClose}
+      footer={book?.canEdit ? <Button title={t('edit')} icon="edit-2" onPress={onEdit} style={{ flex: 1 }} /> : null}
+    >
+      <View style={{ alignItems: 'center', gap: 8 }}>
+        <Avatar name={name} size={76} />
+        {contact.company || contact.title ? (
+          <Txt color={colors.text2} style={{ textAlign: 'center' }}>
+            {[contact.title, contact.company].filter(Boolean).join(' · ')}
+          </Txt>
+        ) : null}
+      </View>
+      <View>
+        {contact.emails.map((address) => (
+          <MenuItem
+            key={address}
+            icon="mail"
+            label={address}
+            onPress={() => {
+              onClose();
+              useEmailStore.getState().setSeed({ to: [{ name: contact.displayName || undefined, address }] });
+              router.push('/email/compose');
+            }}
+          />
+        ))}
+        {contact.phones.map((phone) => (
+          <MenuItem
+            key={phone}
+            icon="phone"
+            label={phone}
+            onPress={() => void Linking.openURL(`tel:${phone.replace(/^tel:/i, '').replace(/[^\d+*#]/g, '')}`).catch(() => undefined)}
+          />
+        ))}
+      </View>
+      {rest.map(([key, label]) => (
+        <View key={key}>
+          <Txt size={13} weight="medium" color={colors.text2}>
+            {t(label)}
+          </Txt>
+          <Txt selectable>{contact[key]}</Txt>
+        </View>
+      ))}
+    </Dialog>
   );
 }
 
-const sectionStyles = StyleSheet.create({
-  container: { marginBottom: 16 },
-  title: { fontSize: 12, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 },
-});
+function ContactForm({ contact, onClose }: { contact?: Contact; onClose: () => void }) {
+  const colors = useThemeColors();
+  const { t } = useI18n();
+  const { busy, run } = useAction();
+  const { collections, create, update, remove } = useContactsStore.getState();
+  const writable = collections.filter((c) => c.canCreate);
+  const own = collections.find((c) => c.url === contact?.resource.collectionUrl);
+  const [fields, setFields] = useState(
+    () => Object.fromEntries(FIELDS.map(([key]) => [key, contact?.[key] ?? ''])) as unknown as ContactFields,
+  );
+  const [bookUrl, setBookUrl] = useState(writable[0]?.url ?? '');
+  const [error, setError] = useState('');
+  const finish = (action: () => Promise<void>) => void run(action).then((ok) => ok && onClose());
+
+  const submit = () => {
+    const book = writable.find((c) => c.url === bookUrl);
+    if (!fields.firstName.trim() && !fields.lastName.trim() && !fields.email.trim()) setError(t('contactRequired'));
+    else if (contact) finish(() => update(contact, fields));
+    else if (!book) setError(t('noCollection'));
+    else finish(() => create(book, fields));
+  };
+
+  return (
+    <Dialog
+      visible
+      title={t(contact ? 'editContact' : 'newContact')}
+      onClose={() => !busy && onClose()}
+      footer={
+        <FormFooter
+          busy={busy}
+          onSave={submit}
+          onDelete={
+            contact && own?.canDelete
+              ? () =>
+                  Alert.alert(t('deleteQuestion'), contactName(contact), [
+                    { text: t('cancel'), style: 'cancel' },
+                    { text: t('delete'), style: 'destructive', onPress: () => finish(() => remove(contact)) },
+                  ])
+              : undefined
+          }
+        />
+      }
+    >
+      {FIELDS.map(([key, label, keyboardType]) => (
+        <Field
+          key={key}
+          label={t(label)}
+          value={fields[key]}
+          onChangeText={(value) => setFields((f) => ({ ...f, [key]: value }))}
+          keyboardType={keyboardType}
+          autoCapitalize={keyboardType === 'default' ? 'sentences' : 'none'}
+          multiline={key === 'notes'}
+        />
+      ))}
+      {!contact && writable.length > 1 ? (
+        <Choices label={t('addressBook')} options={writable.map((c) => ({ value: c.url, label: c.name }))} value={bookUrl} onChange={setBookUrl} />
+      ) : null}
+      {error ? <Txt color={colors.danger}>{error}</Txt> : null}
+    </Dialog>
+  );
+}
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  searchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 10,
-  },
-  searchBox: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  searchIcon: { marginRight: 6 },
-  searchInput: { flex: 1, fontSize: 15 },
-  clearIcon: { fontSize: 16, paddingLeft: 6 },
-  addBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addBtnText: { color: '#fff', fontSize: 22, lineHeight: 24 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  empty: { fontSize: 15 },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' },
-  modalSheet: {
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    padding: 20,
-    paddingBottom: 36,
-    maxHeight: '85%',
-  },
-  modalHandle: { width: 36, height: 4, borderRadius: 2, alignSelf: 'center', marginBottom: 16 },
-  modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 12 },
-  contactName: { fontSize: 22, fontWeight: '700', marginBottom: 4 },
-  contactOrg: { fontSize: 15, marginBottom: 16 },
-  contactDetail: { fontSize: 15, marginBottom: 4 },
-  fieldLabel: { fontSize: 13, fontWeight: '600', marginBottom: 6, marginTop: 10 },
-  input: {
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 15,
-  },
-  modalActions: { flexDirection: 'row', gap: 10, marginTop: 20 },
-  modalBtn: { flex: 1, paddingVertical: 13, borderRadius: 10, alignItems: 'center' },
-  modalBtnText: { fontSize: 15, fontWeight: '600' },
-  closeBtn: { marginTop: 16, paddingVertical: 13, borderRadius: 10, alignItems: 'center' },
-  closeBtnText: { fontSize: 15, fontWeight: '600' },
+  letter: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 60, marginHorizontal: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: Radius.row },
 });

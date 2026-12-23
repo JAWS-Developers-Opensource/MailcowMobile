@@ -1,203 +1,68 @@
 /**
- * vCard (RFC 6350) parser and generator
- *
- * Lightweight pure-JS vCard utility used by the CardDAV service.
- * Supports vCard 3.0 and 4.0.
+ * vCard handling, ported from MailcowClient (src/electron/core/vcard.ts).
+ * Edits are applied to the original card so unknown properties survive.
  */
 
-// ─── Types ───────────────────────────────────────────────────────────────────
+import ICAL from 'ical.js';
+import type { ContactFields } from '../types';
 
-export interface VCard {
-  uid: string;
-  fn: string;          // Formatted name
-  n?: {
-    family: string;
-    given: string;
-    additional?: string;
-    prefix?: string;
-    suffix?: string;
+function card(data: string) {
+  if (typeof data !== 'string' || data.length > 2_000_000) throw new Error('Invalid or oversized vCard.');
+  const c = new ICAL.Component(ICAL.parse(data));
+  if (c.name !== 'vcard' || !['3.0', '4.0'].includes(String(c.getFirstPropertyValue('version')))) throw new Error('Expected a vCard 3.0 or 4.0 contact.');
+  return c;
+}
+type Card = ReturnType<typeof card>;
+const val = (c: Card, name: string) => String(c.getFirstPropertyValue(name) ?? '');
+const structured = (c: Card, name: string): string[] => {
+  const v = c.getFirstProperty(name)?.toJSON()[3];
+  return Array.isArray(v) ? v.slice() : v ? [String(v)] : [];
+};
+export function parseVCard(data: string) {
+  const c = card(data), n = structured(c, 'n'), adr = structured(c, 'adr'), fn = val(c, 'fn');
+  const firstName = n[1] ?? fn.split(' ')[0] ?? '', lastName = n[0] ?? fn.split(' ').slice(1).join(' ');
+  const all = (name: string) => c.getAllProperties(name).map(p => String(p.getFirstValue() ?? '')).filter(Boolean);
+  const emails = all('email'), phones = all('tel');
+  return { uid: val(c, 'uid'), displayName: fn || `${firstName} ${lastName}`.trim(),
+    firstName, lastName, emails, phones, email: emails[0] ?? '', phone: phones[0] ?? '', company: structured(c, 'org')[0] ?? '',
+    notes: val(c, 'note'), title: val(c, 'title'), birthday: val(c, 'bday'), address: adr[2] ?? '', city: adr[3] ?? '',
+    country: adr[6] ?? '', website: val(c, 'url') };
+}
+
+export function saveVCard(fields: ContactFields, uid: string, original?: string) {
+  const c = original ? card(original) : new ICAL.Component('vcard');
+  if (!original) {
+    c.addPropertyWithValue('version', '3.0');
+    c.addPropertyWithValue('uid', uid);
+  }
+  if (!fields.firstName?.trim() && !fields.lastName?.trim() && !fields.email?.trim()) throw new Error('Provide a contact name or email.');
+  const old = original ? parseVCard(original) : undefined;
+  const updateStructured = (name: string, length: number, patch: Record<number, string>) => {
+    const parts = structured(c, name);
+    while (parts.length < length) parts.push('');
+    Object.assign(parts, patch);
+    c.updatePropertyWithValue(name, parts);
   };
-  emails: Array<{ type: string; value: string }>;
-  phones: Array<{ type: string; value: string }>;
-  org?: string;
-  title?: string;
-  note?: string;
-  photo?: string;      // base64 or URL
-  etag?: string;
-  url?: string;
-}
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/** Unfold vCard lines (RFC 6350 §3.2). */
-function unfold(raw: string): string {
-  return raw.replace(/\r?\n[ \t]/g, '');
-}
-
-/** Get the property name (part before first `;` or `:`). */
-function propName(line: string): string {
-  const semi = line.indexOf(';');
-  const colon = line.indexOf(':');
-  const end = semi !== -1 && semi < colon ? semi : colon;
-  return end !== -1 ? line.slice(0, end).toUpperCase() : line.toUpperCase();
-}
-
-/** Get the value part of a property line (after first `:`). */
-function propValue(line: string): string {
-  const idx = line.indexOf(':');
-  return idx !== -1 ? line.slice(idx + 1).trim() : '';
-}
-
-/** Extract a named parameter from a property line, e.g. `TYPE=WORK`. */
-function paramValue(line: string, param: string): string {
-  const m = line.match(new RegExp(`${param}=([^;:,]+)`, 'i'));
-  return m?.[1]?.toLowerCase() ?? 'other';
-}
-
-/** Unescape vCard text value escape sequences. */
-function unescapeText(s: string): string {
-  return s.replace(/\\n/gi, '\n').replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\\\/g, '\\');
-}
-
-/** Escape special characters for vCard values. */
-function escapeText(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
-}
-
-// ─── Parser ──────────────────────────────────────────────────────────────────
-
-/**
- * Parse a single vCard string (between BEGIN:VCARD and END:VCARD).
- */
-export function parseVCard(raw: string, etag?: string, url?: string): VCard {
-  const lines = unfold(raw).split(/\r?\n/);
-  let fn = '';
-  let uid = '';
-  let org: string | undefined;
-  let title: string | undefined;
-  let note: string | undefined;
-  let photo: string | undefined;
-  const emails: VCard['emails'] = [];
-  const phones: VCard['phones'] = [];
-  let n: VCard['n'] | undefined;
-
-  for (const line of lines) {
-    if (!line.trim() || line.trim().toUpperCase() === 'BEGIN:VCARD' || line.trim().toUpperCase() === 'END:VCARD') {
-      continue;
-    }
-
-    const name = propName(line);
-    const val = unescapeText(propValue(line));
-
-    switch (name) {
-      case 'FN':
-        fn = val;
-        break;
-      case 'UID':
-        uid = val;
-        break;
-      case 'N': {
-        // N:Family;Given;Additional;Prefix;Suffix
-        const parts = val.split(';');
-        n = {
-          family: parts[0] ?? '',
-          given: parts[1] ?? '',
-          additional: parts[2] ?? undefined,
-          prefix: parts[3] ?? undefined,
-          suffix: parts[4] ?? undefined,
-        };
-        break;
-      }
-      case 'EMAIL':
-        emails.push({ type: paramValue(line, 'TYPE'), value: val });
-        break;
-      case 'TEL':
-        phones.push({ type: paramValue(line, 'TYPE'), value: val });
-        break;
-      case 'ORG':
-        org = val.split(';')[0]; // ORG:Company;Department
-        break;
-      case 'TITLE':
-        title = val;
-        break;
-      case 'NOTE':
-        note = val;
-        break;
-      case 'PHOTO':
-        photo = val;
-        break;
-      default:
-        break;
-    }
+  if (!old || old.firstName !== fields.firstName || old.lastName !== fields.lastName) {
+    updateStructured('n', 5, { 0: fields.lastName, 1: fields.firstName });
+    c.updatePropertyWithValue('fn', `${fields.firstName} ${fields.lastName}`.trim() || fields.email);
   }
-
-  return {
-    uid: uid || crypto.randomUUID(),
-    fn: fn || (n ? `${n.given} ${n.family}`.trim() : 'Unknown'),
-    n,
-    emails,
-    phones,
-    org,
-    title,
-    note,
-    photo,
-    etag,
-    url,
-  };
-}
-
-/**
- * Parse multiple vCards from a string containing one or more VCARD blocks.
- */
-export function parseVCards(raw: string, etag?: string, url?: string): VCard[] {
-  const results: VCard[] = [];
-  // Split on BEGIN:VCARD … END:VCARD blocks
-  const regex = /(BEGIN:VCARD[\s\S]*?END:VCARD)/gi;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(raw)) !== null) {
-    results.push(parseVCard(match[1], etag, url));
+  if (fields.company !== undefined && (old?.company ?? '') !== fields.company) updateStructured('org', 1, { 0: fields.company });
+  const adr: Record<number, string> = {};
+  for (const [field, i] of [['address', 2], ['city', 3], ['country', 6]] as const) {
+    if (fields[field] !== undefined && (old?.[field] ?? '') !== fields[field]) adr[i] = fields[field]!;
   }
-  return results;
-}
-
-// ─── Generator ───────────────────────────────────────────────────────────────
-
-/** Fold a line at 75 octets per RFC 6350. */
-function fold(line: string): string {
-  if (line.length <= 75) return line;
-  let out = '';
-  let pos = 0;
-  while (pos < line.length) {
-    const chunk = line.slice(pos, pos + (pos === 0 ? 75 : 74));
-    out += (pos === 0 ? '' : '\r\n ') + chunk;
-    pos += chunk.length;
+  if (Object.keys(adr).length) updateStructured('adr', 7, adr);
+  for (const [field, key] of [['email', 'email'], ['phone', 'tel'], ['notes', 'note'], ['title', 'title'], ['website', 'url'], ['birthday', 'bday']] as const) {
+    const v = fields[field];
+    if (v === undefined || v === (old?.[field] ?? '')) continue;
+    if (!v) { c.removeProperty(key); continue; }
+    if (key === 'bday') {
+      if (!/^\d{4}-\d\d-\d\d$/.test(v)) throw new Error('Invalid birthday.');
+      const p = c.getFirstProperty(key) ?? c.addProperty(new ICAL.Property(key));
+      p.resetType('date');
+      p.setValue(v);
+    } else c.updatePropertyWithValue(key, v);
   }
-  return out;
-}
-
-/** Generate a vCard 3.0 string from a VCard object. */
-export function generateVCard(card: Omit<VCard, 'etag' | 'url'>): string {
-  const nValue = card.n
-    ? `${escapeText(card.n.family)};${escapeText(card.n.given)};${escapeText(card.n.additional ?? '')};${escapeText(card.n.prefix ?? '')};${escapeText(card.n.suffix ?? '')}`
-    : `${escapeText(card.fn.split(' ').slice(-1)[0] ?? '')};${escapeText(card.fn.split(' ').slice(0, -1).join(' ') ?? '')};;;`;
-
-  const lines = [
-    'BEGIN:VCARD',
-    'VERSION:3.0',
-    `UID:${card.uid}`,
-    `FN:${escapeText(card.fn)}`,
-    `N:${nValue}`,
-    ...card.emails.map((e) =>
-      fold(`EMAIL;TYPE=${e.type.toUpperCase()}:${escapeText(e.value)}`),
-    ),
-    ...card.phones.map((p) =>
-      fold(`TEL;TYPE=${p.type.toUpperCase()}:${escapeText(p.value)}`),
-    ),
-    ...(card.org ? [`ORG:${escapeText(card.org)}`] : []),
-    ...(card.title ? [`TITLE:${escapeText(card.title)}`] : []),
-    ...(card.note ? [`NOTE:${escapeText(card.note)}`] : []),
-    'END:VCARD',
-  ];
-
-  return lines.map(fold).join('\r\n') + '\r\n';
+  return c.toString();
 }
