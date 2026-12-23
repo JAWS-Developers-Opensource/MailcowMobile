@@ -13,6 +13,9 @@ interface Preferences {
   calendarReminders: boolean;
   /** Lead time for events without their own alarm. */
   leadMinutes: number;
+  /** By account: what is kept in the phone's own calendar and contacts apps (Android). */
+  phoneSync: Record<string, { calendars: boolean; contacts: boolean }>;
+  phoneSyncStatus: Record<string, { at: number; failed: number; skipped: number; error?: string }>;
 }
 
 interface PrefsState extends Preferences {
@@ -31,6 +34,8 @@ export const usePrefsStore = create<PrefsState>()(
       signature: '',
       calendarReminders: false,
       leadMinutes: 15,
+      phoneSync: {},
+      phoneSyncStatus: {},
       update: (changes) => {
         set(changes);
         if (changes.theme) applyTheme(changes.theme);

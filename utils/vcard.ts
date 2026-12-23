@@ -6,15 +6,15 @@
 import ICAL from 'ical.js';
 import type { ContactFields } from '../types';
 
-function card(data: string) {
+export function card(data: string) {
   if (typeof data !== 'string' || data.length > 2_000_000) throw new Error('Invalid or oversized vCard.');
   const c = new ICAL.Component(ICAL.parse(data));
   if (c.name !== 'vcard' || !['3.0', '4.0'].includes(String(c.getFirstPropertyValue('version')))) throw new Error('Expected a vCard 3.0 or 4.0 contact.');
   return c;
 }
-type Card = ReturnType<typeof card>;
-const val = (c: Card, name: string) => String(c.getFirstPropertyValue(name) ?? '');
-const structured = (c: Card, name: string): string[] => {
+export type Card = ReturnType<typeof card>;
+export const val = (c: Card, name: string) => String(c.getFirstPropertyValue(name) ?? '');
+export const structured = (c: Card, name: string): string[] => {
   const v = c.getFirstProperty(name)?.toJSON()[3];
   return Array.isArray(v) ? v.slice() : v ? [String(v)] : [];
 };

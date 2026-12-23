@@ -18,13 +18,15 @@ const ci = workflows.find(({ name }) => name === 'ci.yml')!.workflow;
 const needs = (job: Job) => [job.needs ?? []].flat().sort();
 
 describe('workflows', () => {
-  it.each(workflows)('$name keeps contributor code away from secrets and publishing', ({ text, workflow }) => {
+  it.each(workflows)('$name keeps contributor code away from secrets and publishing', ({ name, text, workflow }) => {
     expect(workflow.permissions).toEqual({ contents: 'read' });
     expect(Object.values(workflow.jobs).filter((job) => job.permissions?.contents === 'write')).toEqual([]);
     expect(Object.keys(workflow.on)).not.toContain('pull_request_target');
     expect(Object.keys(workflow.on)).not.toContain('workflow_run');
+    expect(text).not.toMatch(/action-gh-release|gh release|eas submit/);
+    if (name === 'expo-build.yml') return;
     expect(text).not.toMatch(/\bsecrets(?:\.\w|\[)/);
-    expect(text).not.toMatch(/action-gh-release|gh release|eas (?:build|submit)/);
+    expect(text).not.toMatch(/eas build/);
   });
 
   it.each(workflows)('$name pins actions to commits and drops checkout credentials', ({ workflow }) => {
@@ -44,12 +46,19 @@ describe('workflows', () => {
     expect(Object.keys(build.on)).toEqual(['workflow_dispatch']);
   });
 
+  it('uses the Expo token only in builds a maintainer starts', () => {
+    const { text, workflow } = workflows.find(({ name }) => name === 'expo-build.yml')!;
+    expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
+    expect(Object.values(workflow.jobs).map((job) => job.environment)).toEqual(['expo']);
+    expect(new Set(text.match(/secrets\.\w+/g))).toEqual(new Set(['secrets.EXPO_TOKEN']));
+  });
+
   it('starts the full tests after the essential checks and the approval', () => {
     const essential = ['dependencies', 'quality', 'repository'];
     for (const id of essential) expect(needs(ci.jobs[id])).toEqual([]);
     expect(needs(ci.jobs.approval)).toEqual(essential);
     expect(ci.jobs.approval.environment).toContain("'full-tests'");
-    for (const id of ['bundle', 'android']) {
+    for (const id of ['bundle', 'android', 'phone']) {
       expect(needs(ci.jobs[id])).toEqual(['approval']);
       expect(ci.jobs[id].if).toBeUndefined();
     }

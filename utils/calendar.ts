@@ -6,24 +6,24 @@
 import ICAL from 'ical.js';
 import type { EventDraft, Occurrence, TaskFields, TaskPriority } from '../types';
 
-type Component = InstanceType<typeof ICAL.Component>;
-type Time = InstanceType<typeof ICAL.Time>;
-type Event = InstanceType<typeof ICAL.Event>;
-type Zone = InstanceType<typeof ICAL.Timezone>;
+export type Component = InstanceType<typeof ICAL.Component>;
+export type Time = InstanceType<typeof ICAL.Time>;
+export type Event = InstanceType<typeof ICAL.Event>;
+export type Zone = InstanceType<typeof ICAL.Timezone>;
 const DAY = 86_400_000;
 const MAX_STEPS = 25_000;
-const emailOf = (value: unknown) => String(value ?? '').replace(/^mailto:/i, '').toLowerCase();
-const prop = (component: Component, name: string) => String(component.getFirstPropertyValue(name) ?? '');
-const detached = (component: Component) => component.hasProperty('recurrence-id');
+export const emailOf = (value: unknown) => String(value ?? '').replace(/^mailto:/i, '').toLowerCase();
+export const prop = (component: Component, name: string) => String(component.getFirstPropertyValue(name) ?? '');
+export const detached = (component: Component) => component.hasProperty('recurrence-id');
 const cancelled = (component: Component) => prop(component, 'status').toUpperCase() === 'CANCELLED';
 const clone = (component: Component) => new ICAL.Component(JSON.parse(JSON.stringify(component.toJSON())));
-const instant = (t: Time) => t.toJSDate().getTime();
-const recurrenceKey = (t: Time) => t.isDate || t.zone === ICAL.Timezone.localTimezone ? t.toString() : new Date(instant(t)).toISOString();
-const scopedAttendee = (component: Component, email: string) => component.getAllProperties('attendee').find(p => emailOf(p.getFirstValue()) === email.toLowerCase());
+export const instant = (t: Time) => t.toJSDate().getTime();
+export const recurrenceKey = (t: Time) => t.isDate || t.zone === ICAL.Timezone.localTimezone ? t.toString() : new Date(instant(t)).toISOString();
+export const scopedAttendee = (component: Component, email: string) => component.getAllProperties('attendee').find(p => emailOf(p.getFirstValue()) === email.toLowerCase());
 
 interface TimeRange { startMs: number; endMs: number }
 
-function intlZone(tzid: string) {
+export function intlZone(tzid: string) {
   const format = new Intl.DateTimeFormat('en-GB', {
     timeZone: tzid, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit',
@@ -151,7 +151,7 @@ export function seriesFields(data: string, uid: string) {
   };
 }
 
-function timeFromInput(input: string, allDay: boolean, zone: Zone): Time {
+export function timeFromInput(input: string, allDay: boolean, zone: Zone): Time {
   if (allDay) {
     if (!/^\d{4}-\d\d-\d\d$/.test(input) || new Date(`${input}T00:00:00Z`).toISOString().slice(0, 10) !== input)
       throw new Error('Invalid all-day date.');
@@ -169,7 +169,7 @@ function timeFromInput(input: string, allDay: boolean, zone: Zone): Time {
   return guess;
 }
 
-function stamp(component: Component, increment = true) {
+export function stamp(component: Component, increment = true) {
   component.updatePropertyWithValue('dtstamp', ICAL.Time.fromJSDate(new Date(), true));
   if (increment) component.updatePropertyWithValue('sequence', Number(prop(component, 'sequence')) + 1);
 }
@@ -211,7 +211,7 @@ export function createEventData(draft: EventDraft, uid: string): string {
   return root.toString();
 }
 
-function eventForEdit(root: Component, uid: string, recurrenceId?: string): Event {
+export function eventForEdit(root: Component, uid: string, recurrenceId?: string): Event {
   const events = root.getAllSubcomponents('vevent').filter(c => prop(c, 'uid') === uid);
   const masterComponent = events.find(c => !detached(c));
   if (!recurrenceId && masterComponent) return new ICAL.Event(masterComponent);

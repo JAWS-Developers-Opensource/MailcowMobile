@@ -29,12 +29,24 @@ The app follows the design and behaviour of the desktop [MailcowClient](https://
 | Calendar (CalDAV) | Several calendars, recurring events (one occurrence or the whole series), alarms, invitation replies, local reminders |
 | Tasks (CalDAV / VTODO) | Create, edit, complete, delete, due date and priority |
 | Contacts (CardDAV) | Search, create, edit, delete |
+| Phone calendar and contacts | On Android, calendars and contacts appear in the phone's own apps and sync both ways. On iOS, the app opens the profile with which Mailcow sets up the built-in sync |
 | App | Several accounts, light and dark theme, English, Italian and German |
 
 > The code still needs a security review and testing on real devices before end users should rely on it.
 
 ![Light theme](docs/screenshots/light.png)
 ![Dark theme](docs/screenshots/dark.png)
+
+### Phone calendar and contacts
+
+Switch them on in **Settings → Phone calendar and contacts**. On Android this replaces DAVx⁵ for the mailbox: remove its account there first, or everything appears twice.
+
+- Android decides when background sync runs: about every 15 minutes, less often to save battery. Opening or leaving the app also syncs.
+- If an item was changed both on the phone and on the server, the server's version wins.
+- Events older than one year are not copied. Tasks stay in this app, because Android has no shared task storage.
+- Guests added in the phone's calendar app and contact photos changed on the phone are not sent to the server. Photos from the server are shown.
+- The phone's calendar shows its own reminders. Turn off this app's calendar reminders to avoid getting both.
+- On iOS the server's profile also adds the mailbox to Apple Mail.
 
 ### Known limits
 
@@ -59,23 +71,9 @@ npm run start:dev-client
 
 > `react-native-tcp-socket` (used for IMAP/SMTP) is a native module and does not run in Expo Go.
 
-## Building for distribution (EAS Build)
+## Building for distribution
 
-```bash
-# Install EAS CLI
-npm install -g eas-cli
-
-# Log in to your Expo account
-eas login
-
-# Build preview APK (Android)
-eas build --platform android --profile preview
-
-# Build preview IPA (iOS)
-eas build --platform ios --profile preview
-```
-
-See [Expo Application Services](https://expo.dev/eas) for full documentation.
+Maintainers start signed Android and iOS builds from GitHub with the **Expo Build** workflow. The one-time setup and the credentials it needs are in [Expo builds](docs/expo-builds.md).
 
 ## Project structure
 
@@ -88,6 +86,7 @@ i18n/                     ← English, Italian and German strings
 services/                 ← TLS stream, IMAP, SMTP, DAV and reminders
 store/                    ← Zustand state
 utils/                    ← MIME, HTML, iCalendar and vCard handling
+modules/phone-sync/       ← Android access to the phone's calendars and contacts
 patches/                  ← Native fixes applied by patch-package after npm install
 ```
 

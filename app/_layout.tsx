@@ -15,6 +15,7 @@ import { AppState, useColorScheme } from 'react-native';
 import 'react-native-reanimated';
 
 import { useThemeColors } from '../hooks/useThemeColors';
+import { forgetPhoneAccount, syncPhone } from '../services/phoneSyncTask';
 import { cancelReminders, scheduleReminders } from '../services/reminders';
 import { useAuthStore } from '../store/authStore';
 import { useCalendarStore } from '../store/calendarStore';
@@ -32,6 +33,12 @@ Notifications.setNotificationHandler({
     shouldPlaySound: true,
     shouldSetBadge: false,
   }),
+});
+
+useAuthStore.subscribe((state, previous) => {
+  for (const { account } of previous.accounts) {
+    if (!state.accounts.some((entry) => entry.account.id === account.id)) forgetPhoneAccount(account).catch(() => undefined);
+  }
 });
 
 // Mail and calendar data of one account must never be visible from another.
@@ -66,6 +73,16 @@ export default function RootLayout() {
   useEffect(() => {
     if (ready) void SplashScreen.hideAsync();
   }, [ready]);
+
+  useEffect(() => {
+    if (!accountId) return;
+    void syncPhone();
+    const subscription = AppState.addEventListener('change', (state) => {
+      // Also when leaving the app, to send what was just changed.
+      if (state !== 'inactive') void syncPhone();
+    });
+    return () => subscription.remove();
+  }, [accountId]);
 
   useEffect(() => {
     if (!accountId || !reminders) return;

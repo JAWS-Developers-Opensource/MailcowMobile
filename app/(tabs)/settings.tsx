@@ -1,11 +1,12 @@
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import React, { useState, type ReactNode } from 'react';
-import { Alert, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { Alert, Linking, Platform, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { Avatar, Button, Choices, Field, Icon, MenuItem, Screen, Segment, Txt } from '../../components/ui';
 import { useAction } from '../../hooks/useAction';
 import { useThemeColors } from '../../hooks/useThemeColors';
 import { useI18n } from '../../i18n';
+import { phoneSyncAvailable, setPhoneSync, syncPhone } from '../../services/phoneSyncTask';
 import { cancelReminders, requestReminderPermission } from '../../services/reminders';
 import { useAuthStore } from '../../store/authStore';
 import { usePrefsStore, type LanguagePreference, type ThemePreference } from '../../store/prefsStore';
@@ -14,7 +15,8 @@ export default function SettingsScreen() {
   const colors = useThemeColors();
   const { t } = useI18n();
   const { account, accounts, switchAccount, signOut } = useAuthStore();
-  const { theme, language, signature, calendarReminders, leadMinutes, update } = usePrefsStore();
+  const password = useAuthStore((s) => s.password);
+  const { theme, language, signature, calendarReminders, leadMinutes, phoneSync, phoneSyncStatus, update } = usePrefsStore();
   const [draft, setDraft] = useState(signature);
   const { busy, run } = useAction();
 
@@ -24,6 +26,12 @@ export default function SettingsScreen() {
       if (!enabled) await cancelReminders();
       // The root layout plans the reminders whenever this preference is on.
       update({ calendarReminders: enabled });
+    });
+
+  const syncStatus = account ? phoneSyncStatus[account.id] : undefined;
+  const togglePhoneSync = (what: 'calendars' | 'contacts', enabled: boolean) =>
+    run(async () => {
+      if (account && password && !(await setPhoneSync({ account, password }, what, enabled))) throw new Error(t('phonePermission'));
     });
 
   return (
@@ -123,6 +131,57 @@ export default function SettingsScreen() {
             />
           ) : null}
         </Section>
+
+        {account && phoneSyncAvailable ? (
+          <Section title={t('phoneSync')}>
+            <Txt size={13} color={colors.text2}>
+              {t('phoneSyncHelp')}
+            </Txt>
+            {(['calendars', 'contacts'] as const).map((what) => {
+              const label = t(what === 'calendars' ? 'phoneCalendars' : 'phoneContacts');
+              return (
+                <View key={what} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  <Txt weight="medium" style={{ flex: 1 }}>
+                    {label}
+                  </Txt>
+                  <Switch
+                    accessibilityLabel={label}
+                    value={phoneSync[account.id]?.[what] ?? false}
+                    disabled={busy}
+                    onValueChange={(value) => void togglePhoneSync(what, value)}
+                    trackColor={{ false: colors.line, true: colors.accent }}
+                    thumbColor="#ffffff"
+                  />
+                </View>
+              );
+            })}
+            {phoneSync[account.id]?.calendars || phoneSync[account.id]?.contacts ? (
+              <>
+                {syncStatus ? (
+                  <Txt size={13} color={syncStatus.error ? colors.danger : colors.text2}>
+                    {`${t('phoneSyncDone')}: ${new Date(syncStatus.at).toLocaleString()}`}
+                    {syncStatus.error ? `\n${syncStatus.error}` : ''}
+                    {syncStatus.failed ? `\n${t('phoneSyncFailed')}: ${syncStatus.failed}` : ''}
+                    {syncStatus.skipped ? `\n${t('phoneSyncSkipped')}: ${syncStatus.skipped}` : ''}
+                  </Txt>
+                ) : null}
+                <Button title={t('phoneSyncNow')} kind="secondary" disabled={busy} onPress={() => void run(syncPhone)} />
+              </>
+            ) : null}
+          </Section>
+        ) : null}
+        {account && Platform.OS === 'ios' ? (
+          <Section title={t('phoneSync')}>
+            <Txt size={13} color={colors.text2}>
+              {t('iosProfileHelp')}
+            </Txt>
+            <Button
+              title={t('iosProfile')}
+              kind="secondary"
+              onPress={() => void run(() => Linking.openURL(`${new URL(account.davBaseUrl).origin}/mobileconfig.php`))}
+            />
+          </Section>
+        ) : null}
 
         <Section title={t('about')}>
           <Txt color={colors.text2}>

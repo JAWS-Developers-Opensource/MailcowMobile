@@ -19,17 +19,23 @@
 | --- | --- |
 | App - Bundle - Android and iOS | The JavaScript bundles for both systems. |
 | App - Android - Build | The native Android app compiles, including the patched socket library. |
+| App - Android - Phone Sync | On an Android emulator, the phone's real calendar and contacts storage accepts what the sync writes, and reports edits and deletions back. |
 
 **CI - Required - Check** passes only if every job above in `ci.yml` succeeded. It is the one check to require in the branch rules.
 
 ## What CI does not cover
 
-- The native iOS app is not compiled, and no check runs the app on a device or against a real Mailcow server.
+- The native iOS app is not compiled, and no check runs the whole app on a device or against a real Mailcow server.
+- `__tests__/phoneSync.test.ts` uses a simulated phone and server. It records the operations that the emulator test replays; after changing them, run it with `UPDATE_FIXTURES=1`.
 - Expo 55 brings packages with high-severity advisories that only a major Expo upgrade removes. The dependency check therefore stops at critical ones. Review `npm audit` when upgrading Expo, then lower the threshold.
 - GitHub's dependency review is not used, because the repository's dependency graph was off on 2026-12-23.
+
+## Signed builds
+
+**Expo Build** makes signed Android and iOS builds on Expo's servers. See [Expo builds](expo-builds.md).
 
 ## Test APK
 
 Run **Actions → Android Build → Run workflow**. The run offers an APK with its SHA256 checksum for one day. It is signed with the public debug key in this repository: use it for testing only, never publish it. Pushing a tag does not start anything.
 
-`__tests__/repository.test.ts` enforces these limits: no publishing, no secrets, actions pinned to full commits, and full tests only after approval.
+`__tests__/repository.test.ts` enforces these limits: no publishing, no secrets outside **Expo Build**, actions pinned to full commits, and full tests only after approval.

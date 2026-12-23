@@ -8,6 +8,8 @@
 - Several accounts, restored when the app starts
 - Mail: conversations, search, filters, paging, move, attachments, message headers, server drafts, signature, Sent copy
 - Calendar: several calendars, recurring events, invitation replies, local reminders
+- Android: calendars and contacts appear in the phone's own apps and sync both ways, so DAVx⁵ is no longer needed for them
+- iOS: opens Mailcow's profile for the built-in calendar and contacts sync
 - Tasks and contacts can be edited and deleted without losing data added by other clients
 
 ### Fixed

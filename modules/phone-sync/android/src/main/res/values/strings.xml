@@ -1,0 +1,4 @@
+<resources>
+  <string name="phone_sync_label" translatable="false">Mailcow Mobile</string>
+  <string name="phone_sync_account_type" translatable="false">com.jawsdevelopers.mailcowmobile</string>
+</resources>

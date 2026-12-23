@@ -37,10 +37,19 @@ export function davUrl(href: string, base: string): string {
   return url.href;
 }
 
+export class DavError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 function requireSuccess(status: number) {
-  if (status === 412 || status === 409) throw new Error('This item changed on the server. Refresh before trying again.');
-  if (status === 401 || status === 403) throw new Error('Permission denied for this account or collection.');
-  if (status < 200 || status >= 300) throw new Error(`DAV request failed (HTTP ${status}).`);
+  if (status === 412 || status === 409) throw new DavError('This item changed on the server. Refresh before trying again.', status);
+  if (status === 401 || status === 403) throw new DavError('Permission denied for this account or collection.', status);
+  if (status < 200 || status >= 300) throw new DavError(`DAV request failed (HTTP ${status}).`, status);
 }
 
 function privileges(value: unknown) {
@@ -73,6 +82,11 @@ export function parseMultistatus(xml: string): { href: string; props: Props }[] 
     }
     return { href: text(row.href), props };
   });
+}
+
+function ifMatch(etag: string) {
+  if (!/^"[^"\r\n]*"$/.test(etag)) throw new Error('The server sent no version for this item, so it cannot be changed safely.');
+  return { 'If-Match': etag };
 }
 
 export class DavClient {
@@ -147,42 +161,68 @@ export class DavClient {
     });
   }
 
-  /** `filter` is the component filter for calendars; address books always return everything. */
-  async objects(collection: DavCollection, filter = ''): Promise<DavResource[]> {
-    const cal = this.service === 'caldav';
-    const body = cal
-      ? `<c:calendar-query ${NS}><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR">${filter}</c:comp-filter></c:filter></c:calendar-query>`
-      : `<a:addressbook-query ${NS}><d:prop><d:getetag/><a:address-data/></d:prop><a:filter/></a:addressbook-query>`;
-    const rows = await this.query(collection.url, 'REPORT', body, '1');
+  private report(collection: DavCollection, filter: string, withData: boolean) {
+    const data = withData ? (this.service === 'caldav' ? '<c:calendar-data/>' : '<a:address-data/>') : '';
+    const body =
+      this.service === 'caldav'
+        ? `<c:calendar-query ${NS}><d:prop><d:getetag/>${data}</d:prop><c:filter><c:comp-filter name="VCALENDAR">${filter}</c:comp-filter></c:filter></c:calendar-query>`
+        : `<a:addressbook-query ${NS}><d:prop><d:getetag/>${data}</d:prop><a:filter/></a:addressbook-query>`;
+    return this.query(collection.url, 'REPORT', body, '1');
+  }
+
+  private resources(collection: DavCollection, rows: { href: string; props: Props }[]): DavResource[] {
     return rows.flatMap(({ href, props }) => {
-      const data = text(props[cal ? 'calendar-data' : 'address-data']);
+      const data = text(props[this.service === 'caldav' ? 'calendar-data' : 'address-data']);
       if (!data || data.length > MAX_OBJECT) return [];
       return [{ url: davUrl(href, collection.url), collectionUrl: collection.url, etag: text(props.getetag), data }];
     });
   }
 
-  async create(collection: DavCollection, data: string): Promise<void> {
-    const [extension, type] = this.service === 'caldav' ? ['ics', 'text/calendar'] : ['vcf', 'text/vcard'];
-    const url = `${collection.url}${Crypto.randomUUID()}.${extension}`;
+  /** `filter` is the component filter for calendars; address books always return everything. */
+  async objects(collection: DavCollection, filter = ''): Promise<DavResource[]> {
+    return this.resources(collection, await this.report(collection, filter, true));
+  }
+
+  /** URL and version of every object, without its contents. */
+  async versions(collection: DavCollection, filter = ''): Promise<Map<string, string>> {
+    const rows = await this.report(collection, filter, false);
+    return new Map(rows.flatMap(({ href, props }) => (props.getetag ? [[davUrl(href, collection.url), text(props.getetag)]] : [])));
+  }
+
+  /** The given objects; those that no longer exist are left out. */
+  async fetch(collection: DavCollection, urls: string[]): Promise<DavResource[]> {
+    const [tag, data] = this.service === 'caldav' ? ['c:calendar-multiget', '<c:calendar-data/>'] : ['a:addressbook-multiget', '<a:address-data/>'];
+    const hrefs = urls.map((url) => `<d:href>${new URL(url).pathname.replace(/&/g, '&amp;')}</d:href>`).join('');
+    const body = `<${tag} ${NS}><d:prop><d:getetag/>${data}</d:prop>${hrefs}</${tag}>`;
+    return this.resources(collection, await this.query(collection.url, 'REPORT', body, '1'));
+  }
+
+  newUrl(collection: DavCollection): string {
+    return `${collection.url}${Crypto.randomUUID()}.${this.service === 'caldav' ? 'ics' : 'vcf'}`;
+  }
+
+  /** Write a new object, or with `etag` replace exactly that version. */
+  async put(url: string, data: string, etag?: string): Promise<void> {
+    const type = this.service === 'caldav' ? 'text/calendar' : 'text/vcard';
     const response = await this.request(
       url,
       'PUT',
-      { 'Content-Type': `${type}; charset=utf-8`, 'If-None-Match': '*' },
+      { 'Content-Type': `${type}; charset=utf-8`, ...(etag === undefined ? { 'If-None-Match': '*' } : ifMatch(etag)) },
       data,
     );
     requireSuccess(response.status);
   }
 
+  async remove(url: string, etag: string): Promise<void> {
+    requireSuccess((await this.request(url, 'DELETE', ifMatch(etag))).status);
+  }
+
+  create(collection: DavCollection, data: string): Promise<void> {
+    return this.put(this.newUrl(collection), data);
+  }
+
   /** Conditional write: never overwrites a version the user has not seen. */
   async update(resource: DavResource, data: string | null): Promise<void> {
-    if (!/^"[^"\r\n]*"$/.test(resource.etag)) throw new Error('The server sent no version for this item, so it cannot be changed safely.');
-    const type = this.service === 'caldav' ? 'text/calendar' : 'text/vcard';
-    const response = await this.request(
-      resource.url,
-      data === null ? 'DELETE' : 'PUT',
-      { 'If-Match': resource.etag, ...(data === null ? {} : { 'Content-Type': `${type}; charset=utf-8` }) },
-      data ?? undefined,
-    );
-    requireSuccess(response.status);
+    await (data === null ? this.remove(resource.url, resource.etag) : this.put(resource.url, data, resource.etag));
   }
 }
