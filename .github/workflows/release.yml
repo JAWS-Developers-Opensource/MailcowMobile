@@ -92,14 +92,19 @@ jobs:
 
   release:
     needs: [build-android, build-ios]
+    # Publish even when a build fails; the release text says what was built.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # all tags, to list the previous versions
 
       - name: Download all artifacts
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -124,12 +129,56 @@ jobs:
             echo "name=${{ github.ref_name }}" >> $GITHUB_OUTPUT
           fi
 
+      - name: Write release text
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+          ANDROID_RESULT: ${{ needs.build-android.result }}
+          IOS_RESULT: ${{ needs.build-ios.result }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          status() { # job result, file pattern
+            if compgen -G "$2" > /dev/null; then
+              echo "✅ Built, file attached"
+            elif [[ "$1" == "success" ]]; then
+              echo "⚠️ Built, no file attached"
+            else
+              echo "❌ Not built"
+            fi
+          }
+
+          # A manual run can name a tag that does not exist yet: add it locally so it sorts with the others.
+          git rev-parse -q --verify "refs/tags/$TAG" > /dev/null || git tag "$TAG"
+          previous="$(git -c versionsort.suffix=- tag --sort=-version:refname |
+            awk -v tag="$TAG" 'found && n < 2 { print; n++ } $0 == tag { found = 1 }')"
+
+          {
+            echo "Unofficial release of MailcowMobile, a mobile client for Mailcow servers. It is not affiliated with the Mailcow project."
+            echo
+            echo "## Builds"
+            echo
+            echo "| Platform | Status |"
+            echo "|----------|--------|"
+            echo "| Android (APK) | $(status "$ANDROID_RESULT" 'artifacts/android-build/*.apk') |"
+            echo "| iOS (IPA) | $(status "$IOS_RESULT" 'artifacts/ios-build/*.ipa') |"
+            echo
+            echo "## Previous versions"
+            echo
+            if [[ -z "$previous" ]]; then
+              echo "None."
+            else
+              while IFS= read -r version; do
+                echo "- [$version]($REPO_URL/tree/$version)"
+              done <<< "$previous"
+            fi
+          } > "$RUNNER_TEMP/release-body.md"
+          cat "$RUNNER_TEMP/release-body.md" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.name }}
           name: "MailcowMobile ${{ steps.tag.outputs.name }} (Unofficial)"
-          body_path: RELEASE_NOTES.md
+          body_path: ${{ runner.temp }}/release-body.md
           prerelease: ${{ steps.prerelease.outputs.value }}
           files: |
             artifacts/android-build/*.apk
