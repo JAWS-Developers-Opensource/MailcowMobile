@@ -22,7 +22,7 @@
 
 ### Changed
 - Ports 143 and 587 (STARTTLS) are refused; use 993 and 465
-- Pushing a `v*` tag no longer builds or publishes a release; maintainers start test builds by hand
+- A release is published even when a build fails; its text says what was built
 - Existing development builds must be rebuilt, because native modules were added
 
 ## 0.0.1 (Initial scaffold)

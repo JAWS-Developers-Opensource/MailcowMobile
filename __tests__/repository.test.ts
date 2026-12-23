@@ -20,10 +20,12 @@ const needs = (job: Job) => [job.needs ?? []].flat().sort();
 describe('workflows', () => {
   it.each(workflows)('$name keeps contributor code away from secrets and publishing', ({ name, text, workflow }) => {
     expect(workflow.permissions).toEqual({ contents: 'read' });
-    expect(Object.values(workflow.jobs).filter((job) => job.permissions?.contents === 'write')).toEqual([]);
     expect(Object.keys(workflow.on)).not.toContain('pull_request_target');
     expect(Object.keys(workflow.on)).not.toContain('workflow_run');
-    expect(text).not.toMatch(/action-gh-release|gh release|eas submit/);
+    expect(text).not.toMatch(/eas submit/);
+    if (name === 'release.yml') return;
+    expect(Object.values(workflow.jobs).filter((job) => job.permissions?.contents === 'write')).toEqual([]);
+    expect(text).not.toMatch(/action-gh-release|gh release/);
     if (name === 'expo-build.yml') return;
     expect(text).not.toMatch(/\bsecrets(?:\.\w|\[)/);
     expect(text).not.toMatch(/eas build/);
@@ -50,6 +52,22 @@ describe('workflows', () => {
     const { text, workflow } = workflows.find(({ name }) => name === 'expo-build.yml')!;
     expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
     expect(Object.values(workflow.jobs).map((job) => job.environment)).toEqual(['expo']);
+    expect(new Set(text.match(/secrets\.\w+/g))).toEqual(new Set(['secrets.EXPO_TOKEN']));
+  });
+
+  it('publishes a release only from a version tag or by hand, even when a build fails', () => {
+    const { text, workflow } = workflows.find(({ name }) => name === 'release.yml')!;
+    expect(Object.keys(workflow.on).sort()).toEqual(['push', 'workflow_dispatch']);
+    expect(workflow.on.push).toEqual({ tags: ['v*'] });
+    const { release, ...builds } = workflow.jobs;
+    expect(needs(release)).toEqual(Object.keys(builds).sort());
+    expect(release.if).toBe('${{ !cancelled() }}');
+    expect(release.permissions).toEqual({ contents: 'write' });
+    expect(release.environment).toBeUndefined();
+    for (const job of Object.values(builds)) {
+      expect(job.permissions).toBeUndefined();
+      expect(job.environment).toBe('expo');
+    }
     expect(new Set(text.match(/secrets\.\w+/g))).toEqual(new Set(['secrets.EXPO_TOKEN']));
   });
 

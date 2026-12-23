@@ -36,6 +36,12 @@
 
 ## Test APK
 
-Run **Actions → Android Build → Run workflow**. The run offers an APK with its SHA256 checksum for one day. It is signed with the public debug key in this repository: use it for testing only, never publish it. Pushing a tag does not start anything.
+Run **Actions → Android Build → Run workflow**. The run offers an APK with its SHA256 checksum for one day. It is signed with the public debug key in this repository: use it for testing only, never publish it.
 
-`__tests__/repository.test.ts` enforces these limits: no publishing, no secrets outside **Expo Build**, actions pinned to full commits, and full tests only after approval.
+## Releases
+
+Pushing a `v*` tag, or running **Actions → Release** by hand, publishes a GitHub Release. Both builds use the `expo` environment, so with required reviewers the release waits until they are approved or rejected. A failed or rejected build does not stop it. The release text says what was built and links the two previous version tags.
+
+The builds run on Expo's servers and the workflow does not download the files yet, so none is attached.
+
+`__tests__/repository.test.ts` enforces these limits: no publishing outside **Release**, no secrets outside **Expo Build** and **Release**, actions pinned to full commits, and full tests only after approval.
