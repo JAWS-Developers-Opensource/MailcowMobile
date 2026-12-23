@@ -1,266 +1,324 @@
-/**
- * IMAP Service
- *
- * Real IMAP4rev1 implementation connecting directly to the user's Mailcow server.
- * Uses the ImapClient TCP layer (react-native-tcp-socket) — requires a custom
- * Expo dev client or an EAS production build.
- *
- * Falls back with a clear error if the native module is unavailable (Expo Go).
- */
+/** Mailbox operations for one account over a pooled IMAP connection. */
 
-import type { Email, EmailFolder, MailcowAccount } from '../types';
-import { ImapClient } from './ImapClient';
+import type { Email, EmailAddress, EmailFolder, EmailPage, FolderRole, MailcowAccount, MailSearch } from '../types';
+import { decodeHeader, parseAddresses, parseMessage } from '../utils/mime';
+import { utf8ToBinary } from '../utils/bytes';
+import { decodeMailbox, encodeMailbox, ImapClient, pairs, parseValues, quote, type ImapValue } from './ImapClient';
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
+const MAX_MESSAGE_BYTES = 40 * 1024 * 1024;
+const IDLE_LIMIT = 60_000;
+const SUMMARY =
+  '(UID FLAGS INTERNALDATE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES)])';
 
-/** Check whether the TCP socket module is available at runtime. */
-function isTcpAvailable(): boolean {
-  try {
-    require('react-native-tcp-socket');
-    return true;
-  } catch {
-    return false;
-  }
+const ROLES: Record<string, FolderRole> = {
+  '\\SENT': 'sent',
+  '\\DRAFTS': 'drafts',
+  '\\TRASH': 'trash',
+  '\\ARCHIVE': 'archive',
+  '\\JUNK': 'junk',
+};
+const FALLBACK_NAMES: Record<FolderRole, string[]> = {
+  inbox: ['inbox'],
+  sent: ['sent', 'sent items', 'sent messages'],
+  drafts: ['drafts', 'draft'],
+  trash: ['trash', 'deleted items', 'deleted messages'],
+  archive: ['archive', 'archives'],
+  junk: ['junk', 'spam', 'junk email'],
+};
+
+interface Session {
+  client: ImapClient | null;
+  password: string;
+  usedAt: number;
+  queue: Promise<unknown>;
+}
+const sessions = new Map<string, Session>();
+
+/** Close on sign-out; running operations fail rather than crossing accounts. */
+export function closeMailSession(accountId: string) {
+  sessions.get(accountId)?.client?.close();
+  sessions.delete(accountId);
 }
 
-const TCP_UNAVAILABLE =
-  'IMAP requires a custom Expo dev client or production build. ' +
-  'Run: npx expo prebuild && npx expo run:android (or run:ios)';
+function text(value: ImapValue | undefined): string {
+  return typeof value === 'string' ? value : '';
+}
 
-// ─── ImapService ─────────────────────────────────────────────────────────────
+function addresses(value: ImapValue | undefined): EmailAddress[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (!Array.isArray(entry) || !entry[2] || !entry[3]) return [];
+    const name = decodeHeader(text(entry[0]));
+    const address = `${text(entry[2])}@${text(entry[3])}`;
+    return [name ? { name, address } : { address }];
+  });
+}
+
+function hasAttachment(structure: ImapValue | undefined): boolean {
+  if (!Array.isArray(structure)) return false;
+  return structure.some((item) =>
+    Array.isArray(item) ? hasAttachment(item) : typeof item === 'string' && item.toLowerCase() === 'attachment',
+  );
+}
+
+function isoDate(...candidates: string[]): string {
+  for (const value of candidates) {
+    // INTERNALDATE is "17-Jul-1996 02:44:25 -0700"; Hermes only parses it with spaces.
+    const date = new Date(value.trim().replace(/^(\d{1,2})-(\w{3})-(\d{4})/, '$1 $2 $3').replace(/\s*\([^)]*\)$/, ''));
+    if (Number.isFinite(date.getTime())) return date.toISOString();
+  }
+  return '';
+}
+
+export function toSummary(data: Map<string, ImapValue>, folder: string, uidValidity: string): Email {
+  const envelope = data.get('ENVELOPE');
+  const env = Array.isArray(envelope) ? envelope : [];
+  const flags = (Array.isArray(data.get('FLAGS')) ? (data.get('FLAGS') as ImapValue[]) : []).map((f) => text(f).toLowerCase());
+  const uid = Number(data.get('UID'));
+  return {
+    id: `${folder}:${uid}`,
+    uid,
+    folder,
+    uidValidity,
+    date: isoDate(text(env[0]), text(data.get('INTERNALDATE'))),
+    subject: decodeHeader(text(env[1])),
+    from: addresses(env[2])[0] ?? { address: '' },
+    replyTo: addresses(env[4]),
+    to: addresses(env[5]),
+    cc: addresses(env[6]),
+    bcc: addresses(env[7]),
+    inReplyTo: text(env[8]) || undefined,
+    messageId: text(env[9]) || undefined,
+    references: text(data.get('BODY[HEADER.FIELDS (REFERENCES)]')).match(/<[^<>\s]+>/g) ?? [],
+    isRead: flags.includes('\\seen'),
+    isFlagged: flags.includes('\\flagged'),
+    hasAttachments: hasAttachment(data.get('BODYSTRUCTURE')),
+  };
+}
 
 export class ImapService {
-  private account: MailcowAccount;
+  constructor(
+    private readonly account: MailcowAccount,
+    private readonly password: string,
+  ) {}
 
-  constructor(account: MailcowAccount) {
-    this.account = account;
-  }
-
-  private logDebug(step: string, details?: Record<string, unknown>): void {
-    const prefix = `[IMAP:${this.account.emailAddress}] ${step}`;
-    if (details) {
-      console.log(prefix, details);
-      return;
-    }
-    console.log(prefix);
-  }
-
-  /** Open a short-lived authenticated IMAP connection, run a callback, then close. */
-  private async withConnection<T>(
-    password: string,
-    fn: (client: ImapClient) => Promise<T>,
-  ): Promise<T> {
-    if (!isTcpAvailable()) throw new Error(TCP_UNAVAILABLE);
-
-    const startedAt = Date.now();
-    this.logDebug('withConnection:start', {
-      host: this.account.imapHost,
-      port: this.account.imapPort,
-      tls: this.account.imapTls,
-    });
-
-    const client = new ImapClient();
-    await client.connect({
-      host: this.account.imapHost,
-      port: this.account.imapPort,
-      tls: this.account.imapTls,
-    });
-    this.logDebug('connect:ok', { elapsedMs: Date.now() - startedAt });
-
+  private async open(): Promise<ImapClient> {
+    const client = await ImapClient.connect(this.account.imapHost, this.account.imapPort);
     try {
-      // STARTTLS on plain port 143
-      if (!this.account.imapTls && this.account.imapPort !== 993) {
-        this.logDebug('capability:before-starttls');
-        const caps = await client.capability();
-        this.logDebug('capability:after-starttls-check', { capabilities: caps });
-        if (caps.some((c) => c === 'STARTTLS')) {
-          this.logDebug('starttls:begin');
-          await client.startTls();
-          this.logDebug('starttls:ok');
+      await client.login(this.account.username, this.password);
+      return client;
+    } catch (error) {
+      client.close();
+      throw error;
+    }
+  }
+
+  /** Operations of one account run one after another on a shared connection. */
+  private run<T>(operation: (client: ImapClient) => Promise<T>): Promise<T> {
+    let session = sessions.get(this.account.id);
+    if (!session || session.password !== this.password) {
+      session?.client?.close();
+      session = { client: null, password: this.password, usedAt: 0, queue: Promise.resolve() };
+      sessions.set(this.account.id, session);
+    }
+    const current = session;
+    const result = current.queue.then(async () => {
+      if (sessions.get(this.account.id) !== current) throw new Error('This account was signed out');
+      // Mobile networks drop idle connections silently, so do not trust an old one.
+      if (current.client && (!current.client.usable || Date.now() - current.usedAt > IDLE_LIMIT)) {
+        current.client.close();
+        current.client = null;
+      }
+      const client = (current.client ??= await this.open());
+      if (sessions.get(this.account.id) !== current) {
+        client.close();
+        throw new Error('This account was signed out');
+      }
+      try {
+        return await operation(client);
+      } finally {
+        current.usedAt = Date.now();
+      }
+    });
+    current.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  private inFolder<T>(folder: string, operation: (client: ImapClient) => Promise<T>, uidValidity?: string): Promise<T> {
+    return this.run(async (client) => {
+      const state = await client.select(folder);
+      if (uidValidity && state.uidValidity !== uidValidity) {
+        throw new Error('This folder changed on the server. Refresh the message list before continuing.');
+      }
+      return operation(client);
+    });
+  }
+
+  /** Sign in on a separate connection without touching the pool. */
+  async verifyCredentials(): Promise<void> {
+    (await this.open()).close();
+  }
+
+  private async listFolders(client: ImapClient, counts: boolean): Promise<EmailFolder[]> {
+    const extended = client.has('LIST-STATUS') && client.has('SPECIAL-USE');
+    const returns = counts ? 'RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN))' : 'RETURN (SPECIAL-USE)';
+    const { untagged } = await client.command('LIST', '""', '"*"', ...(extended ? [returns] : []));
+    const folders: EmailFolder[] = [];
+    const status = new Map<string, Map<string, ImapValue>>();
+    const readStatus = (values: ImapValue[]) => status.set(text(values[2]), pairs(values[3]));
+    for (const response of untagged) {
+      const values = parseValues(response.parts);
+      if (text(values[1]).toUpperCase() === 'STATUS') readStatus(values);
+      if (text(values[1]).toUpperCase() !== 'LIST') continue;
+      const flags = (Array.isArray(values[2]) ? values[2] : []).map((f) => text(f).toUpperCase());
+      if (flags.includes('\\NOSELECT') || flags.includes('\\NONEXISTENT')) continue;
+      const path = decodeMailbox(text(values[4]));
+      const delimiter = text(values[3]);
+      folders.push({
+        path,
+        delimiter,
+        name: (delimiter ? path.split(delimiter).pop() : path) || path,
+        role: path.toUpperCase() === 'INBOX' ? 'inbox' : flags.map((f) => ROLES[f]).find(Boolean),
+        unreadCount: 0,
+        totalCount: 0,
+      });
+    }
+    for (const role of Object.keys(FALLBACK_NAMES) as FolderRole[]) {
+      if (folders.some((f) => f.role === role)) continue;
+      const match = folders.find((f) => !f.role && FALLBACK_NAMES[role].includes(f.path.toLowerCase()));
+      if (match) match.role = role;
+    }
+    if (!counts) return folders;
+    for (const folder of folders) {
+      const encoded = encodeMailbox(folder.path);
+      if (!extended) {
+        const result = await client.command('STATUS', quote(encoded), '(MESSAGES UNSEEN)').catch(() => null);
+        for (const r of result?.untagged ?? []) {
+          const values = parseValues(r.parts);
+          if (text(values[1]).toUpperCase() === 'STATUS') readStatus(values);
         }
       }
-
-      this.logDebug('login:begin', { username: this.account.username });
-      await client.login(this.account.username, password);
-      this.logDebug('login:ok');
-      const result = await fn(client);
-      this.logDebug('withConnection:operation:ok', { elapsedMs: Date.now() - startedAt });
-      return result;
-    } catch (error) {
-      this.logDebug('withConnection:error', {
-        elapsedMs: Date.now() - startedAt,
-        error: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : error,
-      });
-      throw error;
-    } finally {
-      this.logDebug('disconnect:begin');
-      await client.disconnect();
-      this.logDebug('disconnect:done', { totalElapsedMs: Date.now() - startedAt });
+      const found = status.get(encoded);
+      folder.unreadCount = Number(found?.get('UNSEEN') ?? 0);
+      folder.totalCount = Number(found?.get('MESSAGES') ?? 0);
     }
+    return folders;
   }
 
-  // ─── Public API ─────────────────────────────────────────────────────────────
-
-  /** Verify IMAP credentials by opening an authenticated session. */
-  async verifyCredentials(password: string): Promise<void> {
-    this.logDebug('verifyCredentials:start');
-    await this.withConnection(password, async (client) => {
-      // Run a lightweight command after LOGIN to ensure session is usable.
-      this.logDebug('verifyCredentials:capability:begin');
-      await client.capability();
-      this.logDebug('verifyCredentials:capability:ok');
-    });
-    this.logDebug('verifyCredentials:ok');
+  getFolders(): Promise<EmailFolder[]> {
+    return this.run((client) => this.listFolders(client, true));
   }
 
-  /** Fetch the list of IMAP folders/mailboxes. */
-  async getFolders(password: string): Promise<EmailFolder[]> {
-    return this.withConnection(password, async (client) => {
-      const list = await client.list('', '*');
-      const folders: EmailFolder[] = [];
-
-      for (const item of list) {
-        // Skip non-selectable folders (e.g. parent namespaces)
-        if (item.flags.includes('\\Noselect')) continue;
-
-        let unreadCount = 0;
-        let totalCount = 0;
-        try {
-          const info = await client.examine(item.name);
-          totalCount = info.exists;
-          unreadCount = info.unseen ?? 0;
-        } catch { /* ignore errors for individual folders */ }
-
-        folders.push({
-          name: item.name.split(item.delimiter || '/').pop() ?? item.name,
-          path: item.name,
-          unreadCount,
-          totalCount,
-        });
-      }
-
-      return folders;
-    });
+  private async roleFolder(client: ImapClient, role: FolderRole): Promise<string> {
+    const folder = (await this.listFolders(client, false)).find((f) => f.role === role);
+    if (!folder) throw new Error(`The server does not provide a ${role} folder. Configure it in Mailcow webmail.`);
+    return folder.path;
   }
 
-  /** Fetch emails from a folder, newest first, with pagination. */
-  async getEmails(
+  /** Newest first. Searches bounded UID windows, so an empty page can still have a continuation. */
+  getEmails(
     folder: string,
-    password: string,
-    page = 1,
-    limit = 25,
-  ): Promise<Email[]> {
-    return this.withConnection(password, async (client) => {
-      const info = await client.select(folder);
-      if (info.exists === 0) return [];
-
-      // Compute sequence set for the page (newest first)
-      const high = Math.max(1, info.exists - (page - 1) * limit);
-      const low = Math.max(1, high - limit + 1);
-      const seqSet = `${low}:${high}`;
-
-      const fetched = await client.fetch(
-        seqSet,
-        '(UID FLAGS RFC822.SIZE INTERNALDATE ENVELOPE)',
-      );
-
-      const emails: Email[] = fetched.reverse().map((f) => {
-        const env = f.envelope ?? {};
-        const flags = f.flags ?? [];
+    options: { limit?: number; beforeUid?: number; uidValidity?: string; search?: MailSearch } = {},
+  ): Promise<EmailPage> {
+    const { limit = 40, search = {} } = options;
+    const criteria = [
+      ...(search.unread ? ['UNSEEN'] : []),
+      ...(search.flagged ? ['FLAGGED'] : []),
+      ...(['text', 'from', 'subject'] as const).flatMap((key) =>
+        search[key]?.trim() ? [key.toUpperCase(), quote(utf8ToBinary(search[key]!.trim()))] : [],
+      ),
+    ];
+    return this.inFolder(
+      folder,
+      async (client) => {
+        const { uidNext, uidValidity, exists } = client.selected!;
+        let upper = exists ? Math.min(uidNext, options.beforeUid ?? uidNext) - 1 : 0;
+        const selected: number[] = [];
+        for (let window = 0; window < 5 && upper >= 1 && selected.length < limit; window++) {
+          const lower = Math.max(1, upper - 1999);
+          const found = (await client.search(`UID ${lower}:${upper}`, ...criteria))
+            .filter((uid) => uid >= lower && uid <= upper)
+            .sort((a, b) => b - a);
+          selected.push(...found.slice(0, limit - selected.length));
+          upper = selected.length === limit ? selected[limit - 1] - 1 : lower - 1;
+        }
+        const rows = await client.fetch(selected, SUMMARY);
         return {
-          id: String(f.uid ?? f.seq),
-          uid: f.uid ?? f.seq,
-          folder,
-          subject: env.subject ?? '(No subject)',
-          from: env.from?.[0]
-            ? { name: env.from[0].name, address: env.from[0].email }
-            : { address: 'unknown@unknown' },
-          to: (env.to ?? []).map((a) => ({ name: a.name, address: a.email })),
-          cc: (env.cc ?? []).map((a) => ({ name: a.name, address: a.email })),
-          date: f.internalDate ?? new Date().toISOString(),
-          isRead: flags.includes('\\Seen'),
-          isFlagged: flags.includes('\\Flagged'),
-          hasAttachments: false, // full detection requires BODYSTRUCTURE
+          emails: rows.map((row) => toSummary(row, folder, uidValidity)).sort((a, b) => b.uid - a.uid),
+          uidValidity,
+          nextBeforeUid: upper >= 1 ? upper + 1 : undefined,
         };
-      });
+      },
+      options.uidValidity,
+    );
+  }
 
-      return emails;
+  /** Full message. Reading marks it as seen, except for drafts. */
+  getEmail(folder: string, uid: number, uidValidity?: string, markSeen = true): Promise<Email> {
+    return this.inFolder(
+      folder,
+      async (client) => {
+        const [size] = await client.fetch([uid], '(UID RFC822.SIZE)');
+        if (!size) throw new Error('Message not found');
+        if (Number(size.get('RFC822.SIZE')) > MAX_MESSAGE_BYTES) throw new Error('Message exceeds the 40 MB viewing limit');
+        const [row] = await client.fetch([uid], '(UID FLAGS INTERNALDATE ENVELOPE BODY.PEEK[])');
+        if (!row) throw new Error('Message not found');
+        const summary = toSummary(row, folder, client.selected!.uidValidity);
+        const parsed = parseMessage(text(row.get('BODY[]')));
+        if (markSeen && !summary.isRead) await client.store([uid], '\\Seen', true);
+        const bcc = parseAddresses(decodeHeader(parsed.header('bcc')));
+        return {
+          ...summary,
+          isRead: markSeen || summary.isRead,
+          references: parsed.header('references').match(/<[^<>\s]+>/g) ?? [],
+          bcc,
+          bodyText: parsed.text,
+          bodyHtml: parsed.html,
+          rawHeaders: parsed.rawHeaders,
+          attachments: parsed.attachments,
+          hasAttachments: parsed.attachments.length > 0,
+        };
+      },
+      uidValidity,
+    );
+  }
+
+  setFlag(email: Email, flag: 'seen' | 'flagged' | 'answered', value: boolean): Promise<void> {
+    const name = { seen: '\\Seen', flagged: '\\Flagged', answered: '\\Answered' }[flag];
+    return this.inFolder(email.folder, (client) => client.store([email.uid], name, value), email.uidValidity);
+  }
+
+  moveEmail(email: Email, destination: string): Promise<void> {
+    if (destination === email.folder) return Promise.reject(new Error('The message is already in the destination folder'));
+    return this.inFolder(email.folder, (client) => client.move([email.uid], destination), email.uidValidity);
+  }
+
+  /** Move to Trash, or delete for good when `permanent`. */
+  deleteEmail(email: Email, permanent: boolean): Promise<void> {
+    return this.inFolder(
+      email.folder,
+      async (client) => {
+        if (permanent) await client.expunge([email.uid]);
+        else await client.move([email.uid], await this.roleFolder(client, 'trash'));
+      },
+      email.uidValidity,
+    );
+  }
+
+  saveSentCopy(message: string): Promise<void> {
+    return this.run(async (client) => {
+      await client.append(await this.roleFolder(client, 'sent'), message, '\\Seen');
     });
   }
 
-  /** Fetch a single email's full content (headers + body). */
-  async getEmail(folder: string, uid: number, password: string): Promise<Email | null> {
-    return this.withConnection(password, async (client) => {
-      await client.select(folder);
-      const fetched = await client.uidFetch(
-        String(uid),
-        '(UID FLAGS RFC822.SIZE INTERNALDATE ENVELOPE BODY[])',
-      );
-      if (fetched.length === 0) return null;
-
-      const f = fetched[0];
-      const env = f.envelope ?? {};
-      const flags = f.flags ?? [];
-
-      return {
-        id: String(uid),
-        uid,
-        folder,
-        subject: env.subject ?? '(No subject)',
-        from: env.from?.[0]
-          ? { name: env.from[0].name, address: env.from[0].email }
-          : { address: 'unknown@unknown' },
-        to: (env.to ?? []).map((a) => ({ name: a.name, address: a.email })),
-        cc: (env.cc ?? []).map((a) => ({ name: a.name, address: a.email })),
-        date: f.internalDate ?? new Date().toISOString(),
-        bodyText: f.bodyText,
-        bodyHtml: f.bodyHtml,
-        isRead: flags.includes('\\Seen'),
-        isFlagged: flags.includes('\\Flagged'),
-        hasAttachments: false,
-      };
-    });
-  }
-
-  /** Mark an email as read or unread on the server. */
-  async setReadFlag(folder: string, uid: number, isRead: boolean, password: string): Promise<void> {
-    await this.withConnection(password, async (client) => {
-      await client.select(folder);
-      await client.uidStore(String(uid), '\\Seen', isRead ? '+' : '-');
-    });
-  }
-
-  /** Toggle the \\Flagged (starred) flag. */
-  async setFlaggedFlag(folder: string, uid: number, isFlagged: boolean, password: string): Promise<void> {
-    await this.withConnection(password, async (client) => {
-      await client.select(folder);
-      await client.uidStore(String(uid), '\\Flagged', isFlagged ? '+' : '-');
-    });
-  }
-
-  /** Move an email to a different folder. */
-  async moveEmail(folder: string, uid: number, destination: string, password: string): Promise<void> {
-    await this.withConnection(password, async (client) => {
-      await client.select(folder);
-      await client.uidCopy(String(uid), destination);
-      await client.uidStore(String(uid), '\\Deleted', '+');
-      await client.expunge();
-    });
-  }
-
-  /** Permanently delete an email (mark \\Deleted + EXPUNGE). */
-  async deleteEmail(folder: string, uid: number, password: string): Promise<void> {
-    await this.withConnection(password, async (client) => {
-      await client.select(folder);
-      await client.uidStore(String(uid), '\\Deleted', '+');
-      await client.expunge();
-    });
-  }
-
-  /** Save a draft to the Drafts folder via APPEND. */
-  async saveDraft(rawMessage: string, password: string): Promise<void> {
-    await this.withConnection(password, async (client) => {
-      await client.append('Drafts', rawMessage, '\\Draft');
+  /** Append first: the previous draft is only removed once the new copy is stored. */
+  saveDraft(message: string, previous?: Email): Promise<void> {
+    return this.run(async (client) => {
+      await client.append(await this.roleFolder(client, 'drafts'), message, '\\Draft \\Seen');
+      if (previous) {
+        const state = await client.select(previous.folder);
+        if (state.uidValidity === previous.uidValidity) await client.expunge([previous.uid]);
+      }
     });
   }
 }

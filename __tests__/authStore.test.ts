@@ -1,56 +1,82 @@
-import { useAuthStore } from '../store/authStore';
 import type { MailcowAccount } from '../types';
 
-const mockAccount: MailcowAccount = {
-  id: 'test-1',
-  label: 'Test Account',
-  emailAddress: 'user@example.com',
+const mockVault = new Map<string, string>();
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: async (key: string) => mockVault.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => void mockVault.set(key, value),
+  deleteItemAsync: async (key: string) => void mockVault.delete(key),
+}));
+const mockVerify = jest.fn(async () => undefined);
+const mockClose = jest.fn();
+jest.mock('../services/imap', () => ({
+  ImapService: class {
+    verifyCredentials = mockVerify;
+  },
+  closeMailSession: (id: string) => mockClose(id),
+}));
+
+// eslint-disable-next-line import/first
+import { useAuthStore } from '../store/authStore';
+
+const account = (id: string, emailAddress: string): MailcowAccount => ({
+  id,
+  label: emailAddress,
+  emailAddress,
+  username: emailAddress,
   imapHost: 'mail.example.com',
   imapPort: 993,
-  imapTls: true,
   smtpHost: 'mail.example.com',
-  smtpPort: 587,
-  smtpTls: true,
-  davBaseUrl: 'https://mail.example.com/SOGo/dav/user@example.com',
-  username: 'user@example.com',
-  passwordStored: true,
-  useOAuth2: false,
-};
+  smtpPort: 465,
+  davBaseUrl: 'https://mail.example.com/SOGo/dav/x',
+});
+const restart = () => useAuthStore.setState({ accounts: [], account: null, password: null, status: 'idle' });
 
 describe('authStore', () => {
   beforeEach(() => {
-    // Reset store state
-    useAuthStore.setState({ account: null, password: null, status: 'idle', error: null });
+    mockVault.clear();
+    restart();
   });
 
-  it('starts in idle state', () => {
-    const { status, account, password } = useAuthStore.getState();
-    expect(status).toBe('idle');
-    expect(account).toBeNull();
-    expect(password).toBeNull();
+  it('stores nothing when verification fails', async () => {
+    mockVerify.mockRejectedValueOnce(new Error('Authentication failed'));
+    await expect(useAuthStore.getState().signIn(account('1', 'a@x.test'), 'no')).rejects.toThrow();
+    expect(mockVault.size).toBe(0);
+    expect(useAuthStore.getState().account).toBeNull();
   });
 
-  it('sets account and transitions to authenticated', () => {
-    useAuthStore.getState().setAccount(mockAccount, 'secret123');
-    const { status, account, password } = useAuthStore.getState();
-    expect(status).toBe('authenticated');
-    expect(account?.emailAddress).toBe('user@example.com');
-    expect(password).toBe('secret123');
+  it('restores several accounts and the active one after a restart', async () => {
+    await useAuthStore.getState().signIn(account('1', 'a@x.test'), 'pa');
+    await useAuthStore.getState().signIn(account('2', 'b@x.test'), 'pb');
+    await useAuthStore.getState().switchAccount('1');
+    restart();
+    await useAuthStore.getState().restore();
+    expect(useAuthStore.getState()).toMatchObject({ status: 'authenticated', password: 'pa', account: { id: '1' } });
+    expect(useAuthStore.getState().accounts).toHaveLength(2);
   });
 
-  it('logs out and resets state', () => {
-    useAuthStore.getState().setAccount(mockAccount, 'secret123');
-    useAuthStore.getState().logout();
-    const { status, account, password } = useAuthStore.getState();
-    expect(status).toBe('idle');
-    expect(account).toBeNull();
-    expect(password).toBeNull();
+  it('updates a mailbox that signs in again', async () => {
+    await useAuthStore.getState().signIn(account('1', 'a@x.test'), 'old');
+    await useAuthStore.getState().signIn(account('9', 'A@x.test'), 'new');
+    expect(useAuthStore.getState().accounts).toHaveLength(1);
+    expect(useAuthStore.getState()).toMatchObject({ password: 'new', account: { id: '1' } });
   });
 
-  it('sets error state', () => {
-    useAuthStore.getState().setError('Connection refused');
-    const { status, error } = useAuthStore.getState();
-    expect(status).toBe('error');
-    expect(error).toBe('Connection refused');
+  it('removes credentials on sign-out and falls back to the next account', async () => {
+    await useAuthStore.getState().signIn(account('1', 'a@x.test'), 'pa');
+    await useAuthStore.getState().signIn(account('2', 'b@x.test'), 'pb');
+    await useAuthStore.getState().signOut();
+    expect(useAuthStore.getState().account?.id).toBe('1');
+    expect([...mockVault.values()]).not.toContain('pb');
+    expect(mockClose).toHaveBeenCalledWith('2');
+    await useAuthStore.getState().signOut();
+    expect(useAuthStore.getState().status).toBe('signed-out');
+  });
+
+  it('restores the single account stored by earlier releases', async () => {
+    mockVault.set('mc_active', 'old');
+    mockVault.set('mc_acct_old', JSON.stringify(account('old', 'a@x.test')));
+    mockVault.set('mc_pwd_old', 'p');
+    await useAuthStore.getState().restore();
+    expect(useAuthStore.getState().account?.id).toBe('old');
   });
 });

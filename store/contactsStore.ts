@@ -1,39 +1,18 @@
-import { create } from 'zustand';
-import type { AddressBook, Contact } from '../types';
+import { CardDavService } from '../services/carddav';
+import type { Contact, ContactFields } from '../types';
+import { currentSession } from './authStore';
+import { createCollectionStore } from './collectionStore';
 
-interface ContactsState {
-  addressBooks: AddressBook[];
-  contacts: Contact[];
-  searchQuery: string;
-  isLoading: boolean;
-  error: string | null;
-  setAddressBooks: (books: AddressBook[]) => void;
-  setContacts: (contacts: Contact[]) => void;
-  addContact: (contact: Contact) => void;
-  updateContact: (contact: Contact) => void;
-  removeContact: (id: string) => void;
-  setSearchQuery: (query: string) => void;
-  setLoading: (loading: boolean) => void;
-  setError: (error: string | null) => void;
-}
+export const contactName = (contact: Contact) => contact.displayName || contact.email;
 
-export const useContactsStore = create<ContactsState>((set) => ({
-  addressBooks: [],
-  contacts: [],
-  searchQuery: '',
-  isLoading: false,
-  error: null,
-  setAddressBooks: (addressBooks) => set({ addressBooks }),
-  setContacts: (contacts) => set({ contacts }),
-  addContact: (contact) =>
-    set((state) => ({ contacts: [...state.contacts, contact] })),
-  updateContact: (contact) =>
-    set((state) => ({
-      contacts: state.contacts.map((c) => (c.id === contact.id ? contact : c)),
-    })),
-  removeContact: (id) =>
-    set((state) => ({ contacts: state.contacts.filter((c) => c.id !== id) })),
-  setSearchQuery: (searchQuery) => set({ searchQuery }),
-  setLoading: (isLoading) => set({ isLoading }),
-  setError: (error) => set({ error }),
-}));
+export const useContactsStore = createCollectionStore<Contact, ContactFields>(() => {
+  const { account, password } = currentSession();
+  const service = new CardDavService(account, password);
+  return {
+    collections: () => service.getAddressBooks(),
+    items: (book) => service.getContacts(book),
+    create: (book, fields) => service.createContact(book, fields),
+    update: (contact, fields) => service.updateContact(contact, fields),
+    remove: (contact) => service.deleteContact(contact),
+  };
+}, (a, b) => contactName(a).localeCompare(contactName(b)));

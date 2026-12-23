@@ -1,0 +1,61 @@
+name: Expo Build
+
+# Signed builds on Expo's servers, started by a maintainer. See docs/expo-builds.md for the one-time setup.
+# The signing keys stay with Expo; this repository only holds the token, in the "expo" environment.
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to build
+        type: choice
+        required: true
+        default: android
+        options: [android, ios, all]
+      profile:
+        description: preview installs directly on test phones, production is for the stores
+        type: choice
+        required: true
+        default: preview
+        options: [preview, production]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: expo-build-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Installer - Expo - ${{ inputs.platform }} ${{ inputs.profile }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: expo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Check the setup
+        env:
+          HAS_TOKEN: ${{ secrets.EXPO_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != true ]]; then
+            echo "::error::Add EXPO_TOKEN to the expo environment. See docs/expo-builds.md."
+            exit 1
+          fi
+          if ! jq -e '.extra.eas.projectId' app.json > /dev/null; then
+            echo "::error file=app.json::The Expo project ID is missing. See docs/expo-builds.md."
+            exit 1
+          fi
+      - run: npm ci
+      # Expo builds in its own queue: the log links to the build, where the APK or IPA appears.
+      - name: Start the build
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          PLATFORM: ${{ inputs.platform }}
+          PROFILE: ${{ inputs.profile }}
+        run: npm exec --yes --package=eas-cli@28.5.0 -- eas build --platform "$PLATFORM" --profile "$PROFILE" --non-interactive --no-wait

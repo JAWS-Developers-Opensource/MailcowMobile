@@ -1,5 +1,6 @@
-name: Build and Release
+name: Release
 
+# Publishes a GitHub Release from a v* tag, or by hand. Failed builds don't stop it: the text says what was built.
 on:
   push:
     tags:
@@ -7,131 +8,107 @@ on:
   workflow_dispatch:
     inputs:
       prerelease:
-        description: 'Publish as pre-release'
+        description: Publish as pre-release
         required: false
-        default: 'true'
+        default: true
         type: boolean
       tag_name:
-        description: 'Tag name for the release (e.g. v0.0.1)'
+        description: Tag name for the release (e.g. v0.0.1)
         required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag_name || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   build-android:
+    name: Release - Build - Android
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    timeout-minutes: 90
+    environment: expo
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Setup Expo
-        uses: expo/expo-github-action@v8
-        with:
-          expo-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
-
-      - name: Build Android APK (preview)
-        run: npx eas build --platform android --profile preview --non-interactive
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci
+      - name: Build on Expo's servers
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-
-      - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
+        run: npm exec --yes --package=eas-cli@28.5.0 -- eas build --platform android --profile preview --non-interactive
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-build
           path: '*.apk'
+          retention-days: 1
 
   build-ios:
-    runs-on: macos-latest
-    permissions:
-      contents: read
+    name: Release - Build - iOS
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: expo
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Setup Expo
-        uses: expo/expo-github-action@v8
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          expo-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
-
-      - name: Build iOS IPA (preview)
-        run: npx eas build --platform ios --profile preview --non-interactive
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci
+      - name: Build on Expo's servers
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-
-      - name: Upload iOS artifact
-        uses: actions/upload-artifact@v4
+        run: npm exec --yes --package=eas-cli@28.5.0 -- eas build --platform ios --profile preview --non-interactive
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-build
           path: '*.ipa'
+          retention-days: 1
 
   release:
+    name: Release - GitHub - Publish
     needs: [build-android, build-ios]
-    # Publish even when a build fails; the release text says what was built.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: write
+      contents: write # create the release
+    env:
+      TAG: ${{ inputs.tag_name || github.ref_name }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0 # all tags, to list the previous versions
-
-      - name: Download all artifacts
+      - name: Download the builds
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: artifacts
-
       - name: Determine pre-release flag
         id: prerelease
+        env:
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          CHOICE: ${{ inputs.prerelease }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "value=${{ github.event.inputs.prerelease }}" >> $GITHUB_OUTPUT
-          elif [[ "${{ github.ref }}" == *"-alpha"* ]] || [[ "${{ github.ref }}" == *"-beta"* ]] || [[ "${{ github.ref }}" == *"-rc"* ]]; then
-            echo "value=true" >> $GITHUB_OUTPUT
+          if [[ "$MANUAL" == true ]]; then
+            value="$CHOICE"
+          elif [[ "$TAG" =~ -(alpha|beta|rc) ]]; then
+            value=true
           else
-            echo "value=false" >> $GITHUB_OUTPUT
+            value=false
           fi
-
-      - name: Resolve tag name
-        id: tag
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "name=${{ github.event.inputs.tag_name }}" >> $GITHUB_OUTPUT
-          else
-            echo "name=${{ github.ref_name }}" >> $GITHUB_OUTPUT
-          fi
-
+          echo "value=$value" >> "$GITHUB_OUTPUT"
       - name: Write release text
         env:
-          TAG: ${{ steps.tag.outputs.name }}
           ANDROID_RESULT: ${{ needs.build-android.result }}
           IOS_RESULT: ${{ needs.build-ios.result }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
@@ -172,16 +149,14 @@ jobs:
             fi
           } > "$RUNNER_TEMP/release-body.md"
           cat "$RUNNER_TEMP/release-body.md" >> "$GITHUB_STEP_SUMMARY"
-
+      # The action also updates an existing release, so a run can be repeated.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2 # zizmor: ignore[superfluous-actions]
         with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: "MailcowMobile ${{ steps.tag.outputs.name }} (Unofficial)"
+          tag_name: ${{ env.TAG }}
+          name: MailcowMobile ${{ env.TAG }} (Unofficial)
           body_path: ${{ runner.temp }}/release-body.md
           prerelease: ${{ steps.prerelease.outputs.value }}
           files: |
             artifacts/android-build/*.apk
             artifacts/ios-build/*.ipa
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

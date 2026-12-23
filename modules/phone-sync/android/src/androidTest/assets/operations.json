@@ -1,0 +1,499 @@
+{
+ "eventInsert": [
+  {
+   "type": "insert",
+   "table": "events",
+   "values": {
+    "title": "One",
+    "description": "",
+    "eventLocation": "",
+    "dtstart": 1767600000000,
+    "dtend": null,
+    "duration": "PT3600S",
+    "eventTimezone": "Europe/Zurich",
+    "eventEndTimezone": null,
+    "allDay": 0,
+    "rrule": "FREQ=WEEKLY;COUNT=4",
+    "rdate": null,
+    "exdate": "20260112T080000Z",
+    "eventStatus": null,
+    "availability": 0,
+    "accessLevel": 0,
+    "organizer": null,
+    "selfAttendeeStatus": 0,
+    "calendar_id": 900000,
+    "hasAlarm": 1,
+    "hasAttendeeData": 1,
+    "dirty": 0,
+    "_sync_id": "https://mail.example.test/cal/a.ics",
+    "sync_data1": "\"1\""
+   }
+  },
+  {
+   "type": "insert",
+   "table": "reminders",
+   "values": {
+    "minutes": 10,
+    "method": 1
+   },
+   "refs": {
+    "event_id": 0
+   }
+  },
+  {
+   "type": "insert",
+   "table": "events",
+   "values": {
+    "title": "Moved",
+    "description": "",
+    "eventLocation": "",
+    "dtstart": 1768827600000,
+    "dtend": 1768831200000,
+    "duration": null,
+    "eventTimezone": "Europe/Zurich",
+    "eventEndTimezone": "Europe/Zurich",
+    "allDay": 0,
+    "rrule": null,
+    "rdate": null,
+    "exdate": null,
+    "eventStatus": null,
+    "availability": 0,
+    "accessLevel": 0,
+    "organizer": null,
+    "selfAttendeeStatus": 0,
+    "calendar_id": 900000,
+    "hasAlarm": 0,
+    "hasAttendeeData": 1,
+    "dirty": 0,
+    "_sync_id": "https://mail.example.test/cal/a.ics#1768809600000",
+    "original_sync_id": "https://mail.example.test/cal/a.ics",
+    "originalInstanceTime": 1768809600000,
+    "originalAllDay": 0
+   },
+   "refs": {
+    "original_id": 0
+   }
+  },
+  {
+   "type": "insert",
+   "table": "attendees",
+   "values": {
+    "attendeeName": "Bob",
+    "attendeeEmail": "bob@example.test",
+    "attendeeRelationship": 1,
+    "attendeeType": 1,
+    "attendeeStatus": 3
+   },
+   "refs": {
+    "event_id": 2
+   }
+  }
+ ],
+ "eventUpdate": [
+  {
+   "type": "delete",
+   "table": "events",
+   "where": {
+    "original_id": 900001
+   }
+  },
+  {
+   "type": "delete",
+   "table": "reminders",
+   "where": {
+    "event_id": 900001
+   }
+  },
+  {
+   "type": "delete",
+   "table": "attendees",
+   "where": {
+    "event_id": 900001
+   }
+  },
+  {
+   "type": "update",
+   "table": "events",
+   "values": {
+    "title": "Two",
+    "description": "",
+    "eventLocation": "",
+    "dtstart": 1767600000000,
+    "dtend": null,
+    "duration": "PT3600S",
+    "eventTimezone": "Europe/Zurich",
+    "eventEndTimezone": null,
+    "allDay": 0,
+    "rrule": "FREQ=WEEKLY;COUNT=4",
+    "rdate": null,
+    "exdate": "20260112T080000Z",
+    "eventStatus": null,
+    "availability": 0,
+    "accessLevel": 0,
+    "organizer": null,
+    "selfAttendeeStatus": 0,
+    "calendar_id": 900000,
+    "hasAlarm": 1,
+    "hasAttendeeData": 1,
+    "dirty": 0,
+    "_sync_id": "https://mail.example.test/cal/a.ics",
+    "sync_data1": "\"1\""
+   },
+   "where": {
+    "_id": 900001
+   }
+  },
+  {
+   "type": "insert",
+   "table": "reminders",
+   "values": {
+    "minutes": 10,
+    "method": 1,
+    "event_id": 900001
+   }
+  },
+  {
+   "type": "insert",
+   "table": "events",
+   "values": {
+    "title": "Moved",
+    "description": "",
+    "eventLocation": "",
+    "dtstart": 1768827600000,
+    "dtend": 1768831200000,
+    "duration": null,
+    "eventTimezone": "Europe/Zurich",
+    "eventEndTimezone": "Europe/Zurich",
+    "allDay": 0,
+    "rrule": null,
+    "rdate": null,
+    "exdate": null,
+    "eventStatus": null,
+    "availability": 0,
+    "accessLevel": 0,
+    "organizer": null,
+    "selfAttendeeStatus": 0,
+    "calendar_id": 900000,
+    "hasAlarm": 0,
+    "hasAttendeeData": 1,
+    "dirty": 0,
+    "_sync_id": "https://mail.example.test/cal/a.ics#1768809600000",
+    "original_sync_id": "https://mail.example.test/cal/a.ics",
+    "originalInstanceTime": 1768809600000,
+    "originalAllDay": 0,
+    "original_id": 900001
+   }
+  },
+  {
+   "type": "insert",
+   "table": "attendees",
+   "values": {
+    "attendeeName": "Bob",
+    "attendeeEmail": "bob@example.test",
+    "attendeeRelationship": 1,
+    "attendeeType": 1,
+    "attendeeStatus": 3
+   },
+   "refs": {
+    "event_id": 5
+   }
+  }
+ ],
+ "eventClean": [
+  {
+   "type": "delete",
+   "table": "events",
+   "where": {
+    "original_id": 900001,
+    "deleted": 1
+   }
+  },
+  {
+   "type": "update",
+   "table": "events",
+   "values": {
+    "dirty": 0
+   },
+   "where": {
+    "original_id": 900001
+   }
+  },
+  {
+   "type": "update",
+   "table": "events",
+   "values": {
+    "dirty": 0
+   },
+   "where": {
+    "_id": 900001
+   }
+  }
+ ],
+ "eventRemove": [
+  {
+   "type": "delete",
+   "table": "events",
+   "where": {
+    "original_id": 900001
+   }
+  },
+  {
+   "type": "delete",
+   "table": "events",
+   "where": {
+    "_id": 900001
+   }
+  }
+ ],
+ "contactInsert": [
+  {
+   "type": "insert",
+   "table": "rawContacts",
+   "values": {
+    "sourceid": "https://mail.example.test/cal/a.ics",
+    "sync1": "\"1\"",
+    "sync2": "https://mail.example.test/book/",
+    "dirty": 0
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/name",
+    "data1": "Anna Rossi",
+    "data2": "Anna",
+    "data3": "Rossi",
+    "data4": "",
+    "data5": "",
+    "data6": ""
+   },
+   "refs": {
+    "raw_contact_id": 0
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/phone_v2",
+    "data1": "+41790000001",
+    "data2": 2
+   },
+   "refs": {
+    "raw_contact_id": 0
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/postal-address_v2",
+    "data2": 1,
+    "data4": "Main St 1",
+    "data5": "",
+    "data6": "",
+    "data7": "Zurich",
+    "data8": "",
+    "data9": "8000",
+    "data10": "Switzerland"
+   },
+   "refs": {
+    "raw_contact_id": 0
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/contact_event",
+    "data1": "1990-02-03",
+    "data2": 3
+   },
+   "refs": {
+    "raw_contact_id": 0
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/group_membership",
+    "data1": 900000
+   },
+   "refs": {
+    "raw_contact_id": 0
+   }
+  }
+ ],
+ "contactUpdate": [
+  {
+   "type": "delete",
+   "table": "data",
+   "where": {
+    "raw_contact_id": 900008,
+    "mimetype": "vnd.android.cursor.item/name"
+   }
+  },
+  {
+   "type": "delete",
+   "table": "data",
+   "where": {
+    "raw_contact_id": 900008,
+    "mimetype": "vnd.android.cursor.item/phone_v2"
+   }
+  },
+  {
+   "type": "delete",
+   "table": "data",
+   "where": {
+    "raw_contact_id": 900008,
+    "mimetype": "vnd.android.cursor.item/email_v2"
+   }
+  },
+  {
+   "type": "delete",
+   "table": "data",
+   "where": {
+    "raw_contact_id": 900008,
+    "mimetype": "vnd.android.cursor.item/organization"
+   }
+  },
+  {
+   "type": "delete",
+   "table": "data",
+   "where": {
+    "raw_contact_id": 900008,
+    "mimetype": "vnd.android.cursor.item/postal-address_v2"
+   }
+  },
+  {
+   "type": "delete",
+   "table": "data",
+   "where": {
+    "raw_contact_id": 900008,
+    "mimetype": "vnd.android.cursor.item/website"
+   }
+  },
+  {
+   "type": "delete",
+   "table": "data",
+   "where": {
+    "raw_contact_id": 900008,
+    "mimetype": "vnd.android.cursor.item/contact_event"
+   }
+  },
+  {
+   "type": "delete",
+   "table": "data",
+   "where": {
+    "raw_contact_id": 900008,
+    "mimetype": "vnd.android.cursor.item/note"
+   }
+  },
+  {
+   "type": "delete",
+   "table": "data",
+   "where": {
+    "raw_contact_id": 900008,
+    "mimetype": "vnd.android.cursor.item/group_membership"
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/name",
+    "data1": "Anna Bianchi",
+    "data2": "Anna",
+    "data3": "Bianchi",
+    "data4": "",
+    "data5": "",
+    "data6": "",
+    "raw_contact_id": 900008
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/phone_v2",
+    "data1": "+41790000001",
+    "data2": 2,
+    "raw_contact_id": 900008
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/postal-address_v2",
+    "data2": 1,
+    "data4": "Main St 1",
+    "data5": "",
+    "data6": "",
+    "data7": "Zurich",
+    "data8": "",
+    "data9": "8000",
+    "data10": "Switzerland",
+    "raw_contact_id": 900008
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/contact_event",
+    "data1": "1990-02-03",
+    "data2": 3,
+    "raw_contact_id": 900008
+   }
+  },
+  {
+   "type": "insert",
+   "table": "data",
+   "values": {
+    "mimetype": "vnd.android.cursor.item/group_membership",
+    "data1": 900000,
+    "raw_contact_id": 900008
+   }
+  },
+  {
+   "type": "update",
+   "table": "rawContacts",
+   "values": {
+    "sourceid": "https://mail.example.test/cal/a.ics",
+    "sync1": "\"1\"",
+    "sync2": "https://mail.example.test/book/",
+    "dirty": 0
+   },
+   "where": {
+    "_id": 900008
+   }
+  }
+ ],
+ "contactClean": [
+  {
+   "type": "update",
+   "table": "rawContacts",
+   "values": {
+    "dirty": 0
+   },
+   "where": {
+    "_id": 900008
+   }
+  }
+ ],
+ "contactRemove": [
+  {
+   "type": "delete",
+   "table": "rawContacts",
+   "where": {
+    "_id": 900008
+   }
+  }
+ ],
+ "eventId": 900001,
+ "contactId": 900008,
+ "parentId": 900000
+}

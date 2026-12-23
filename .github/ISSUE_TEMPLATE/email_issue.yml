@@ -23,7 +23,6 @@ body:
         - Folder list
         - Mark as read/unread
         - Infinite scroll / pagination
-        - Push notifications for new mail
         - Attachments
     validations:
       required: true
@@ -34,16 +33,6 @@ body:
       label: IMAP/SMTP Host
       description: The hostname of your Mailcow server (e.g. `mail.example.com`). Do NOT include credentials.
       placeholder: "mail.example.com"
-    validations:
-      required: false
-
-  - type: dropdown
-    id: auth_method
-    attributes:
-      label: Authentication Method
-      options:
-        - IMAP password
-        - OAuth2 / SSO
     validations:
       required: false
 
